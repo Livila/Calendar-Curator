@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon
+from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
@@ -61,7 +62,7 @@ class Window(QWidget):
         row.addWidget(QLabel("Year"))
         row.addWidget(self.year)
         self.buttons = []
-        for label, mode in [("Scan","scan"),("Analyze / Resume","analyze")]:
+        for label, mode in [("Scan","scan"),("Quick review","quick"),("Analyze / Resume","analyze")]:
             b = QPushButton(label)
             b.clicked.connect(lambda checked=False,m=mode: self.start(m))
             row.addWidget(b)
@@ -70,6 +71,17 @@ class Window(QWidget):
         stop.clicked.connect(self.stop)
         row.addWidget(stop)
         layout.addLayout(row)
+        quickrow = QHBoxLayout()
+        self.use_quick = QCheckBox("Limit deep analysis to quick-review candidates")
+        self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
+        quickrow.addWidget(self.use_quick)
+        self.quick_limit = QSpinBox()
+        self.quick_limit.setRange(1, 1000)
+        self.quick_limit.setValue(self.settings.value("quick_limit", 30, type=int))
+        quickrow.addWidget(QLabel("Candidates per month"))
+        quickrow.addWidget(self.quick_limit)
+        quickrow.addStretch()
+        layout.addLayout(quickrow)
         modelrow = QHBoxLayout()
         modelrow.addWidget(QLabel("Local model"))
         self.model = QComboBox()
@@ -193,7 +205,8 @@ class Window(QWidget):
         self.count = 0
         self.stopping = False
         self.last_error = ""
-        self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText()]))
+        self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText(),
+                                         str(self.quick_limit.value() if self.use_quick.isChecked() else 0)]))
         self.progress.setRange(0,0)
         self.count_label.setText("Counting photos…")
         self.timings.clear()
@@ -221,6 +234,8 @@ class Window(QWidget):
                         f"Processed {event['processed']} / {event['total']} · "
                         f"Remaining {event['remaining']} · {event['percent']}%" +
                         (f" · Failed {event['failed']}" if event.get("failed") else ""))
+                elif event.get("phase") == "quick_finished":
+                    self.status.setText("Quick review complete.")
                 elif event.get("phase") == "analyzing":
                     import time
                     self.active_image = (event["file"], time.monotonic())
@@ -401,6 +416,8 @@ class Window(QWidget):
         self.status.setText(f"Exported {len(rows)} favorites")
 
     def closeEvent(self,event):
+        self.settings.setValue("use_quick", self.use_quick.isChecked())
+        self.settings.setValue("quick_limit", self.quick_limit.value())
         self.settings.setValue("year", self.year.value())
         self.settings.setValue("folder", self.folder.text())
         self.settings.setValue("limit", self.limit.value())

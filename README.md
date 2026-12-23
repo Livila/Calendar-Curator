@@ -44,3 +44,9 @@ Install build dependencies in a local environment, then build
     .\.venv-build\Scripts\python.exe build_app.py
 
 Launch dist\CalendarCurator\CalendarCurator.exe. Keep the entire folder together, including calendar-worker.exe and _internal. The app writes its data folder beside the executable, so use a writable location. Build separately on each operating system. The Windows build was smoke-tested with a generated HEIC file and an offscreen GUI startup. macOS and Linux runtime builds have not been verified.
+
+## Optional quick review
+
+Click Quick review to score technical image quality locally using brightness, contrast and edge detail. It does not call Ollama. Enable Limit deep analysis to quick-review candidates and choose a candidate count per month (default 30). Then click Analyze / Resume. Only the highest quick-score candidates per month receive the deeper model analysis.
+
+Quick scores cannot judge personal meaning or reliably recognize good composition. Disable the limit to analyze everything, or increase the candidate count if you want broader coverage. Originals remain untouched.
