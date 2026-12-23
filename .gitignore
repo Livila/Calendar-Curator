@@ -34,3 +34,4 @@ dist/
 .venv-build/
 # Build specs are tracked for reproducible builds
 !CalendarCurator.spec
+!assets/calendar.png
