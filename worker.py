@@ -224,9 +224,6 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists() and db.execute(
                 "SELECT capture_date FROM photos WHERE path=?", (key,)).fetchone()[0]:
                 if mode == "scan" or (old[1] is not None and matches_model(old[2], model)):
-                    db.execute("UPDATE photos SET capture_date=? WHERE path=? AND capture_date IS NULL",
-                               (date.date().isoformat(),key))
-                    db.commit()
                     continue
             with Image.open(path) as im:
                 date, origin = image_date(im, path)

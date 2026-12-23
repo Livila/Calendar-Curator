@@ -30,6 +30,19 @@ class ReliabilityTests(unittest.TestCase):
                 worker.run(str(root),year,"analyze","model-b")
                 self.assertEqual(score.call_count,2)
 
+    def test_cached_scan_does_not_report_errors(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            photos=root/"photos"
+            photos.mkdir()
+            Image.new("RGB",(80,80),"green").save(photos/"a.jpg")
+            year=str(__import__("datetime").datetime.now().year)
+            with patch.object(worker,"DATA",root/"data"):
+                worker.run(str(photos),year,"scan")
+                with patch.object(worker,"emit") as emit:
+                    worker.run(str(photos),year,"scan")
+                    self.assertFalse(any("error" in call.kwargs for call in emit.call_args_list))
+
     def test_terminated_worker_resumes(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
