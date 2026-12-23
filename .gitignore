@@ -1,0 +1,31 @@
+# Private photos and generated results
+/data/
+/logs/
+/CalendarSelections_*/
+/Calendar2026-Ollama-Result-*/
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.heif
+*.tif
+*.tiff
+*.webp
+*.db
+*.db-*
+*.sqlite*
+*.log*
+# Python and build artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.spec
+# Editors and local configuration
+.vscode/
+.idea/
+.env
+.env.*
