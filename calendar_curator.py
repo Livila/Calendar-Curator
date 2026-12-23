@@ -60,7 +60,7 @@ def main():
     parser.add_argument("source", nargs="?", type=Path, help="Photo folder. Defaults to the project's saved folder.")
     parser.add_argument("output", nargs="?", type=Path, help="New export folder. Defaults to a timestamped folder.")
     parser.add_argument("--project", type=Path, help="Project folder containing project.json. Defaults to the active project.")
-    parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings","prompt","test-prompt","compare"],
+    parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings","prompt","test-prompt","compare","list"],
                         default="analyze", help="Operation to perform. Analyze resumes cached results.")
     parser.add_argument("--year", type=int, help="Capture year. Defaults to the saved year or current year.")
     parser.add_argument("--per-month", type=int, help="Shortlist size per month, default 5.")
@@ -69,6 +69,9 @@ def main():
     parser.add_argument("--prompt-file", type=Path, help="Local text file containing prompt instructions.")
     parser.add_argument("--reanalyze", action="store_true", help="Clear AI scores when saving a prompt.")
     parser.add_argument("--photos", nargs="+", type=Path, help="Two to five local photos for comparison.")
+    parser.add_argument("--period", choices=["month","week","range"], default="month")
+    parser.add_argument("--start-date", help="Inclusive start date YYYY-MM-DD for range listing.")
+    parser.add_argument("--end-date", help="Inclusive end date YYYY-MM-DD for range listing.")
     parser.add_argument("--photo", type=Path, help="Photo path for the review action.")
     parser.add_argument("--choice", choices=["favorite","exclude","clear"], help="Review decision.")
     parser.add_argument("--yes", action="store_true", help="Confirm clearing AI results for reset.")
@@ -96,6 +99,35 @@ def main():
     if args.action in ("save-as", "import"):
         if not args.output: parser.error("save-as requires an output project folder.")
         print(project_store.copy_project(folder, args.output, args.output.name))
+        return
+    if args.action == "list":
+        import datetime as dt
+        if args.period == "range":
+            try:
+                start=dt.date.fromisoformat(args.start_date or "")
+                end=dt.date.fromisoformat(args.end_date or "")
+                if start > end: raise ValueError()
+            except ValueError:
+                parser.error("Provide valid ordered --start-date and --end-date.")
+        with closing(worker.connect()) as db:
+            rows=db.execute("SELECT path,month,capture_date,score,choice,fingerprint FROM photos "
+                            "WHERE score IS NOT NULL AND choice != -1 ORDER BY score DESC,path").fetchall()
+        groups={}
+        for path,month,captured,score,choice,fp in rows:
+            if args.period == "range":
+                if not captured or not start.isoformat() <= captured <= end.isoformat(): continue
+                group="range"
+            elif args.period == "week":
+                if not captured: continue
+                day=dt.date.fromisoformat(captured)
+                group=(day-dt.timedelta(days=day.weekday())).isoformat()
+            else:
+                group=month
+            if args.period != "range" and not group.startswith(str(year)): continue
+            selected=groups.setdefault(group,[])
+            if len(selected)>=limit or any(worker.near_duplicate(fp,r[1]) for r in selected): continue
+            selected.append((path,fp))
+            print(group, score, path)
         return
     if args.action in ("prompt","test-prompt","compare"):
         import prompts

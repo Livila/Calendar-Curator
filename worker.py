@@ -26,7 +26,7 @@ def connect():
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, stamp TEXT, month TEXT, date_source TEXT, score INTEGER, description TEXT, reason TEXT, choice INTEGER DEFAULT 0)")
     columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
-    for name in ("fingerprint", "model", "quick_score"):
+    for name in ("fingerprint", "model", "quick_score", "capture_date"):
         if name not in columns:
             db.execute(f"ALTER TABLE photos ADD COLUMN {name} " + ("REAL" if name == "quick_score" else "TEXT"))
     db.commit()
@@ -174,7 +174,8 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 photo_year = int(cached[1][:4])
             else:
                 with Image.open(path) as image:
-                    photo_year = image_date(image, path)[0].year
+                    captured = image_date(image, path)[0]
+                    photo_year = captured.year
             if photo_year == int(year):
                 paths.append(path)
                 if mode == "analyze" and not (
@@ -220,14 +221,20 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             key, sig = str(path), stamp(path)
             old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
             # Avoid decoding large HEIC files again when the cached result is current.
-            if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists():
+            if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists() and db.execute(
+                "SELECT capture_date FROM photos WHERE path=?", (key,)).fetchone()[0]:
                 if mode == "scan" or (old[1] is not None and matches_model(old[2], model)):
+                    db.execute("UPDATE photos SET capture_date=? WHERE path=? AND capture_date IS NULL",
+                               (date.date().isoformat(),key))
+                    db.commit()
                     continue
             with Image.open(path) as im:
                 date, origin = image_date(im, path)
                 if date.year != int(year):
                     continue
                 month = date.strftime("%Y-%m")
+                db.execute("UPDATE photos SET capture_date=? WHERE path=?", (date.date().isoformat(),key))
+                db.commit()
                 thumb = thumbnail_path(path, sig)
                 if not thumb.exists():
                     small = ImageOps.exif_transpose(im)
@@ -241,6 +248,8 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 if not old or old[0] != sig:
                     db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, quick_score=NULL, choice=0", (key,sig,month,origin))
                     db.commit()
+                db.execute("UPDATE photos SET capture_date=? WHERE path=?", (date.date().isoformat(),key))
+                db.commit()
                 current_hash = db.execute("SELECT fingerprint FROM photos WHERE path=?", (key,)).fetchone()[0]
                 if not current_hash:
                     db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
