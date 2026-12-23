@@ -9,6 +9,7 @@ import sys
 import worker
 import project_store
 import appearance
+from app_version import __version__
 from prompt_dialog import PromptDialog
 import subprocess
 from pathlib import Path
@@ -117,6 +118,7 @@ class Window(QWidget):
         export_menu.addAction("Export shortlist + favorites").triggered.connect(lambda: self.export(True))
         help_menu = self.menu.addMenu("Help")
         help_menu.addAction("Getting started").triggered.connect(self.show_help)
+        help_menu.addAction("About Calendar Curator").triggered.connect(self.show_about)
         layout.setMenuBar(self.menu)
 
         heading = QLabel("Calendar Curator")
@@ -449,6 +451,19 @@ class Window(QWidget):
                 yield db
         finally:
             db.close()
+
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("About Calendar Curator")
+        box.setTextFormat(Qt.RichText)
+        box.setText(f'<h3>Calendar Curator {__version__}</h3>'
+                    '<p>Local photo curation</p>'
+                    '<p>Author: Livila (Jonathan)</p>'
+                    '<p><a href="https://github.com/Livila/Calendar-Curator">GitHub repository</a></p>')
+        box.setStandardButtons(QMessageBox.Ok)
+        for label in box.findChildren(QLabel):
+            label.setOpenExternalLinks(True)
+        box.exec()
 
     def show_help(self):
         QMessageBox.information(self, "Calendar Curator Help", """
