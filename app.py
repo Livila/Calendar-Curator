@@ -32,6 +32,11 @@ class Window(QWidget):
         self.proc.readyReadStandardOutput.connect(self.output)
         self.proc.finished.connect(self.finished)
         self.proc.errorOccurred.connect(lambda e: self.status.setText(self.proc.errorString()))
+        self.active_image = None
+        self.last_seconds = 0
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self.update_elapsed)
         self.stopping = False
         self.last_error = ""
         self.buf = ""
@@ -191,13 +196,31 @@ class Window(QWidget):
             line,self.buf = self.buf.split("\n",1)
             try:
                 event = json.loads(line)
-                if "error" in event:
+                if event.get("phase") == "analyzing":
+                    import time
+                    self.active_image = (event["file"], time.monotonic())
+                    self.clock.start()
+                    self.update_elapsed()
+                elif event.get("phase") == "analyzed":
+                    self.clock.stop()
+                    self.active_image = None
+                    self.last_seconds = event["seconds"]
+                elif "error" in event:
+                    self.clock.stop()
+                    self.active_image = None
                     self.last_error = event["error"]
                     self.status.setText(self.last_error)
                 else:
                     self.count += 1
-                    self.status.setText(f"Processed {self.count}: {Path(event['progress']).name}")
+                    self.status.setText(f"Processed {self.count}: {Path(event['progress']).name} · last analysis {self.last_seconds:.1f}s")
             except (ValueError, KeyError): pass
+
+    def update_elapsed(self):
+        if self.active_image:
+            import time
+            name, started = self.active_image
+            elapsed = int(time.monotonic() - started)
+            self.status.setText(f"Analyzing {name} · {elapsed // 60:02d}:{elapsed % 60:02d} elapsed")
 
     def stop(self):
         if self.proc.state() != QProcess.NotRunning:
@@ -211,6 +234,8 @@ class Window(QWidget):
             self.proc.kill()
 
     def finished(self,*args):
+        self.clock.stop()
+        self.active_image = None
         self.progress.setRange(0,100)
         self.progress.setValue(0 if self.stopping or not args or args[0] != 0 else 100)
         for b in self.buttons: b.setEnabled(True)

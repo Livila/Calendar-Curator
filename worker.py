@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageOps
@@ -37,6 +38,12 @@ def stamp(path):
     return f"{s.st_size}:{s.st_mtime_ns}"
 
 DEFAULT_MODEL = "qwen3-vl:4b"
+# Local inference can take several minutes on CPU or during model loading.
+INFERENCE_TIMEOUT = 900
+MODEL_KEEP_ALIVE = "15m"
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
 
 def fingerprint(image):
     small = ImageOps.exif_transpose(image).convert("L").resize((9, 8))
@@ -72,8 +79,8 @@ def local_score(image, model=DEFAULT_MODEL):
     image.thumbnail((1024, 1024))
     image.convert("RGB").save(buf, "JPEG", quality=85)
     schema = {"type":"object","properties":{"score":{"type":"integer","minimum":0,"maximum":10},"description":{"type":"string"},"reason":{"type":"string"}},"required":["score","description","reason"]}
-    body = {"model":model,"stream":False,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":"Rate this photo 0-10 for a personal memory calendar using visible composition, clarity and memorable moments. Describe briefly and explain the score. Do not infer identities.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
-    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=300)
+    body = {"model":model,"stream":False,"think":False,"keep_alive":MODEL_KEEP_ALIVE,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":"Rate this photo 0-10 for a personal memory calendar using visible composition, clarity and memorable moments. Describe briefly and explain the score. Do not infer identities.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=INFERENCE_TIMEOUT)
     try:
         conn.request("POST", "/api/chat", json.dumps(body), {"Content-Type":"application/json"})
         response = conn.getresponse()
@@ -105,6 +112,10 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
         try:
             key, sig = str(path), stamp(path)
             old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
+            # Avoid decoding large HEIC files again when the cached result is current.
+            if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists():
+                if mode == "scan" or (old[1] is not None and old[2] == model):
+                    continue
             with Image.open(path) as im:
                 exif = im.getexif()
                 try:
@@ -136,16 +147,29 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                 if not old or old[0] != sig:
                     db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, choice=0", (key,sig,month,origin))
                     db.commit()
-                db.execute("UPDATE photos SET fingerprint=? WHERE path=? AND fingerprint IS NULL", (fingerprint(im),key))
-                db.commit()
+                current_hash = db.execute("SELECT fingerprint FROM photos WHERE path=?", (key,)).fetchone()[0]
+                if not current_hash:
+                    db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
+                    db.commit()
                 if mode == "analyze":
+                    emit(phase="analyzing", file=path.name)
+                    started = time.monotonic()
                     im.thumbnail((1400,1400))
                     preview = ImageOps.exif_transpose(im)
                     score, desc, reason = local_score(preview, model)
                     db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=?", (score,desc,reason,model,key))
                     db.commit()
+                    emit(phase="analyzed", seconds=round(time.monotonic()-started, 1))
             print(json.dumps({"progress":str(path)}), flush=True)
-        except (ConnectionError, TimeoutError, OSError, RuntimeError) as e:
+        except TimeoutError:
+            emit(error=f"Local Ollama request timed out after {INFERENCE_TIMEOUT}s. Analysis stopped; completed results are saved. Check Ollama and resume.")
+            db.close()
+            return
+        except ConnectionError as e:
+            emit(error="Local Ollama connection failed. Analysis stopped; check Ollama and resume. " + str(e))
+            db.close()
+            return
+        except (OSError, RuntimeError) as e:
             print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
         except Exception as e:
             print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
