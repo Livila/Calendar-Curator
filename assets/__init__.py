@@ -1,0 +1,1 @@
+"""Calendar Curator desktop resources."""

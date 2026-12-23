@@ -34,6 +34,10 @@ Extract the archive and keep its contents together. Ollama and a local vision mo
 
 The native archives include a Python runtime, Qt/PySide6 libraries, image-format support and the desktop and command-line applications. This lets you run them without installing Python separately. Ollama and its vision model are installed separately and are not included in the archives.
 
+### Python packages
+
+Releases also include a Python wheel (`.whl`) and source distribution (`.tar.gz`). Download one from the [latest release](https://github.com/Livila/Calendar-Curator/releases/latest), then install it in a virtual environment with `python -m pip install <downloaded-file>`. Python and the package dependencies are required. The installed commands are `calendar-curator` and `calendar-curator-gui`.
+
 ## Quick start
 
 Follow the [installation guide](docs/installation/README.md) to install Python and Ollama and disable Ollama cloud features. Then download the local model

@@ -38,3 +38,5 @@ dist/
 
 # Python packaging metadata
 *.egg-info/
+
+/python-dist/
