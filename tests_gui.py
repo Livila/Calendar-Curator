@@ -22,3 +22,71 @@ with tempfile.TemporaryDirectory() as t:
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
         subprocess.run([sys.executable,"-c",code],env=env,check=True,timeout=60)
+
+    def test_review_interactions_offscreen(self):
+        code = """import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtWidgets import QApplication
+import app, worker
+with tempfile.TemporaryDirectory() as t:
+    base = Path(t)
+    with patch.object(app, 'BASE', base):
+        q = QApplication([])
+        w = app.Window()
+        w.show()
+        q.processEvents()
+        assert w.gallery_stack.currentWidget() is w.empty
+        assert not w.stop_button.isEnabled()
+        assert not w.choice_buttons[0].isEnabled()
+        w.options_toggle.click()
+        assert w.options_panel.isVisible()
+        assert not w.quick_limit.isEnabled()
+        w.use_quick.setChecked(True)
+        assert w.quick_limit.isEnabled()
+        w.options_toggle.click()
+        db = worker.connect()
+        for i in range(3):
+            p = base / f'photo{i}.jpg'
+            Image.new('RGB', (400, 300), (50+i*50, 100, 120)).save(p)
+            sig = worker.stamp(p)
+            Image.new('RGB', (240, 180)).save(worker.thumbnail_path(p, sig))
+            db.execute('INSERT INTO photos(path,stamp,month,date_source,score,description,capture_date) VALUES(?,?,?,?,?,?,?)',
+                       (str(p),sig,'2026-07','EXIF',9-i,'Sample description','2026-07-12'))
+        db.commit()
+        db.close()
+        w.reload()
+        q.processEvents()
+        assert w.list.count() == 3
+        assert w.list.currentRow() == 0
+        assert not w.photo.source.isNull()
+        w.next_photo.click()
+        assert w.list.currentRow() == 1
+        w.choice_buttons[0].click()
+        w.filter.setCurrentIndex(2)
+        assert w.list.count() == 1
+        w.choice_buttons[1].click()
+        assert w.list.count() == 0
+        assert w.gallery_stack.currentWidget() is w.empty
+        w.filter.setCurrentIndex(3)
+        assert w.list.count() == 1
+        w.choice_buttons[2].click()
+        w.filter.setCurrentIndex(1)
+        w.period.setCurrentIndex(1)
+        assert w.list.count() == 3
+        w.period.setCurrentIndex(2)
+        w.start_date.setDate(QDate(2026, 7, 1))
+        w.end_date.setDate(QDate(2026, 7, 31))
+        assert w.list.count() == 3
+        w.resize(740, 540)
+        q.processEvents()
+        assert not w.heading.isVisible()
+        assert not w.photo.source.isNull()
+        w.close()
+        q.processEvents()
+"""
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)

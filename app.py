@@ -11,10 +11,10 @@ import project_store
 from prompt_dialog import PromptDialog
 import subprocess
 from pathlib import Path
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, QSize
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence
-from PySide6.QtWidgets import QDateEdit, QCheckBox, QMenuBar, QInputDialog
+from PySide6.QtWidgets import (QSizePolicy, QDateEdit, QCheckBox, QMenuBar, QInputDialog, QSplitter, QToolButton, QStackedWidget, QScrollArea, QFrame, QGridLayout)
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
@@ -28,6 +28,32 @@ def worker_command(arguments):
         return str(Path(sys.executable).resolve().parent / name), list(arguments)
     return sys.executable, ["-m", "worker", *arguments]
 
+class PhotoPreview(QLabel):
+    """Fit the original preview to the available space whenever it changes."""
+    def __init__(self):
+        super().__init__("Select a photo to preview")
+        self.source = QPixmap()
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumSize(120, 120)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+
+    def set_image(self, pix):
+        self.source = pix
+        self.fit_image()
+
+    def clear_image(self):
+        self.source = QPixmap()
+        self.setText("Select a photo to preview")
+
+    def fit_image(self):
+        if not self.source.isNull():
+            self.setPixmap(self.source.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_image()
+
+
 class Window(QWidget):
     def __init__(self):
         super().__init__()
@@ -40,7 +66,7 @@ class Window(QWidget):
         self.proc = QProcess(self)
         self.proc.readyReadStandardOutput.connect(self.output)
         self.proc.finished.connect(self.finished)
-        self.proc.errorOccurred.connect(lambda e: self.status.setText(self.proc.errorString()))
+        self.proc.errorOccurred.connect(self.process_error)
         self.active_image = None
         self.last_seconds = 0
         self.timings = deque(maxlen=20)
@@ -52,7 +78,11 @@ class Window(QWidget):
         self.stopping = False
         self.last_error = ""
         self.buf = ""
+        self.resize(1120, 760)
+        self.setMinimumSize(720, 520)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 12, 18, 14)
+        layout.setSpacing(10)
         self.menu = QMenuBar(self)
         project = self.menu.addMenu("Project")
         for label, action in [
@@ -61,181 +91,263 @@ class Window(QWidget):
             ("Import Project", self.import_project), ("Reset Analysis", self.reset_analysis)
         ]:
             project.addAction(label).triggered.connect(action)
+        project.addSeparator()
+        project.addAction("Exit").triggered.connect(self.close)
         settings_menu = self.menu.addMenu("Settings")
         settings_menu.addAction("Analysis prompt").triggered.connect(self.edit_prompt)
-        settings_menu.addAction("Compare selected photos").triggered.connect(self.compare_selected)
+        review_menu = self.menu.addMenu("Review")
+        review_menu.addAction("Compare selected photos").triggered.connect(self.compare_selected)
+        export_menu = self.menu.addMenu("Export")
+        export_menu.addAction("Export favorites").triggered.connect(lambda: self.export(False))
+        export_menu.addAction("Export shortlist + favorites").triggered.connect(lambda: self.export(True))
+        help_menu = self.menu.addMenu("Help")
+        help_menu.addAction("Getting started").triggered.connect(self.show_help)
         layout.setMenuBar(self.menu)
+
+        heading = QLabel("Calendar Curator")
+        heading.setObjectName("heading")
+        self.heading = heading
+        layout.addWidget(heading)
+        subtitle = QLabel("Choose a folder, analyze locally, and review your calendar photos.")
+        subtitle.setObjectName("muted")
+        self.subtitle = subtitle
+        layout.addWidget(subtitle)
+
+        setup = QFrame()
+        setup.setObjectName("panel")
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(12, 10, 12, 10)
+        setup_layout.setSpacing(8)
         row = QHBoxLayout()
+        row.addWidget(QLabel("Photo folder"))
         self.folder = QLineEdit()
         self.folder.setPlaceholderText("Choose your photo folder")
         self.folder.setText(self.settings.value("folder", "", type=str))
-        row.addWidget(self.folder)
-        browse = QPushButton("Browse")
+        row.addWidget(self.folder, 1)
+        self.browse_button = browse = QPushButton("Browse…")
         browse.setToolTip("Choose the local folder containing your photos, including subfolders.")
         browse.clicked.connect(self.browse)
         row.addWidget(browse)
-        layout.addLayout(row)
-        row = QHBoxLayout()
-        self.year = QSpinBox()
-        self.year.setRange(1900,2100)
-        self.year.setValue(self.settings.value("year", 2026, type=int))
         row.addWidget(QLabel("Year"))
+        self.year = QSpinBox()
+        self.year.setRange(1900, 2100)
+        self.year.setValue(self.settings.value("year", 2026, type=int))
         row.addWidget(self.year)
+        setup_layout.addLayout(row)
+
+        actions = QHBoxLayout()
         self.buttons = []
-        for label, mode in [("Scan","scan"),("Quick review","quick"),("Analyze / Resume","analyze")]:
-            b = QPushButton(label)
-            b.setToolTip({
+        for label, mode in [("Scan folder", "scan"), ("Quick review", "quick"), ("Analyze / Resume", "analyze")]:
+            button = QPushButton(label)
+            button.setToolTip({
                 "scan": "Find photos for the selected year and create local thumbnails.",
-                "quick": "Rank photos locally by brightness, contrast and edge detail. No Ollama request.",
+                "quick": "Rank photos locally by brightness, contrast and edge detail.",
                 "analyze": "Ask local Ollama to score photos. Previously completed results are reused."
             }[mode])
-            b.clicked.connect(lambda checked=False,m=mode: self.start(m))
-            row.addWidget(b)
-            self.buttons.append(b)
-        stop = QPushButton("Stop")
+            if mode == "analyze": button.setObjectName("primary")
+            button.clicked.connect(lambda checked=False, m=mode: self.start(m))
+            actions.addWidget(button)
+            self.buttons.append(button)
+        self.stop_button = stop = QPushButton("Stop")
+        stop.setEnabled(False)
         stop.setToolTip("Stop the worker. Completed results are saved for resuming.")
         stop.clicked.connect(self.stop)
-        row.addWidget(stop)
-        layout.addLayout(row)
-        quickrow = QHBoxLayout()
-        self.use_quick = QCheckBox("Limit deep analysis to quick-review candidates")
-        self.use_quick.setToolTip("Run Quick review first. Only the highest quick-score candidates receive deep analysis.")
-        self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
-        quickrow.addWidget(self.use_quick)
-        self.quick_limit = QSpinBox()
-        self.quick_limit.setRange(1, 1000)
-        self.quick_limit.setValue(self.settings.value("quick_limit", 30, type=int))
-        quickrow.addWidget(QLabel("Candidates per month"))
-        quickrow.addWidget(self.quick_limit)
-        quickrow.addStretch()
-        layout.addLayout(quickrow)
-        modelrow = QHBoxLayout()
-        modelrow.addWidget(QLabel("Local model"))
+        actions.addWidget(stop)
+        actions.addStretch()
+        self.options_toggle = QToolButton()
+        self.options_toggle.setText("Analysis options")
+        self.options_toggle.setCheckable(True)
+        self.options_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.options_toggle.setArrowType(Qt.RightArrow)
+        actions.addWidget(self.options_toggle)
+        setup_layout.addLayout(actions)
+
+        self.options_panel = QWidget()
+        options = QGridLayout(self.options_panel)
+        options.setContentsMargins(0, 4, 0, 0)
+        options.addWidget(QLabel("Local model"), 0, 0)
         self.model = QComboBox()
         self.model.addItem(DEFAULT_MODEL)
         saved_model = self.settings.value("model", DEFAULT_MODEL, type=str)
         if saved_model and "cloud" not in saved_model.lower() and saved_model != DEFAULT_MODEL:
             self.model.addItem(saved_model)
             self.model.setCurrentText(saved_model)
-        modelrow.addWidget(self.model)
+        options.addWidget(self.model, 0, 1)
         refresh = QPushButton("Check local models")
         refresh.setToolTip("Check the local Ollama server and list installed models.")
         refresh.clicked.connect(self.check_models)
-        modelrow.addWidget(refresh)
-        layout.addLayout(modelrow)
+        options.addWidget(refresh, 0, 2)
+        self.use_quick = QCheckBox("Limit deep analysis to quick-review candidates")
+        self.use_quick.setToolTip("Run Quick review first. Only the highest quick-score candidates receive deep analysis.")
+        self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
+        options.addWidget(self.use_quick, 1, 0, 1, 2)
+        self.quick_limit = QSpinBox()
+        self.quick_limit.setRange(1, 1000)
+        self.quick_limit.setValue(self.settings.value("quick_limit", 30, type=int))
+        limit_row = QHBoxLayout()
+        limit_row.addWidget(QLabel("Candidates per month"))
+        limit_row.addWidget(self.quick_limit)
+        options.addLayout(limit_row, 1, 2)
+        options.setColumnStretch(1, 1)
+        self.use_quick.toggled.connect(self.quick_limit.setEnabled)
+        self.quick_limit.setEnabled(self.use_quick.isChecked())
+        self.options_panel.hide()
+        self.options_toggle.toggled.connect(self.toggle_options)
+        setup_layout.addWidget(self.options_panel)
+        layout.addWidget(setup)
+
         self.progress = QProgressBar()
-        self.progress.setRange(0,100)
+        self.progress.setRange(0, 100)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(7)
         layout.addWidget(self.progress)
         self.count_label = QLabel("Processed 0 · Remaining — · 0%")
-        layout.addWidget(self.count_label)
         self.eta_label = QLabel("Estimated time remaining —")
-        layout.addWidget(self.eta_label)
         self.average_label = QLabel("Average time per image —")
-        layout.addWidget(self.average_label)
-        self.status = QLabel("Ready · Local model: qwen3-vl:4b")
+        stats = QHBoxLayout()
+        for label in (self.count_label, self.eta_label, self.average_label):
+            label.setObjectName("muted")
+            stats.addWidget(label)
+        stats.addStretch()
+        layout.addLayout(stats)
+        self.status = QLabel("Ready · Local model: " + self.model.currentText())
+        self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        period_row = QHBoxLayout()
-        period_row.addWidget(QLabel("Review by"))
+        self.progress.hide()
+        for label in (self.count_label, self.eta_label, self.average_label): label.hide()
+
+        review_heading = QLabel("Photo review")
+        review_heading.setObjectName("section")
+        self.review_heading = review_heading
+        layout.addWidget(review_heading)
+        filters = QHBoxLayout()
+        filters.addWidget(QLabel("Review by"))
         self.period = QComboBox()
         self.period.addItems(["Month", "Week", "Custom dates"])
-        period_row.addWidget(self.period)
-        self.start_date = QDateEdit(QDate(self.year.value(),1,1))
-        self.end_date = QDateEdit(QDate(self.year.value(),12,31))
+        self.period.setToolTip("Group photos by month, week, or an inclusive date range.")
+        filters.addWidget(self.period)
+        self.month = QComboBox()
+        self.month.currentIndexChanged.connect(self.reset_page)
+        filters.addWidget(self.month)
+        self.start_date = QDateEdit(QDate(self.year.value(), 1, 1))
+        self.end_date = QDateEdit(QDate(self.year.value(), 12, 31))
         self.date_labels = []
-        for label, field in [("From",self.start_date),("To",self.end_date)]:
+        for label, field in [("From", self.start_date), ("To", self.end_date)]:
             field.setCalendarPopup(True)
             field.setDisplayFormat("yyyy-MM-dd")
             caption = QLabel(label)
             caption.hide()
             self.date_labels.append(caption)
-            period_row.addWidget(caption)
-            period_row.addWidget(field)
+            filters.addWidget(caption)
+            filters.addWidget(field)
             field.hide()
         self.start_date.dateChanged.connect(self.reset_page)
         self.end_date.dateChanged.connect(self.reset_page)
-        layout.addLayout(period_row)
-        self.month = QComboBox()
-        self.month.currentIndexChanged.connect(self.reset_page)
-        layout.addWidget(self.month)
         self.period.currentIndexChanged.connect(self.change_period)
         self.page = 0
+        self.total = 0
         self.filter = QComboBox()
         self.filter.addItems(["Shortlist", "All photos", "Favorites", "Excluded", "Dates to review"])
         self.filter.currentIndexChanged.connect(self.reset_page)
-        filters = QHBoxLayout()
+        self.filter.setToolTip("Switch between ranked photos, all photos, favorites, exclusions and dates to review.")
         filters.addWidget(self.filter)
-        filters.addWidget(QLabel("Shortlist per period"))
+        filters.addStretch()
+        self.limit_label = QLabel("Shortlist size")
+        filters.addWidget(self.limit_label)
         self.limit = QSpinBox()
         self.limit.setRange(1, 100)
         self.limit.setValue(self.settings.value("limit", 5, type=int))
         self.limit.valueChanged.connect(self.reset_page)
         filters.addWidget(self.limit)
-        filters.addStretch()
         layout.addLayout(filters)
+
+        splitter = QSplitter(Qt.Horizontal)
+        gallery_panel = QWidget()
+        gallery_layout = QVBoxLayout(gallery_panel)
+        gallery_layout.setContentsMargins(0, 0, 6, 0)
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.IconMode)
         self.list.setResizeMode(QListWidget.Adjust)
         self.list.setMovement(QListWidget.Static)
-        self.list.setIconSize(__import__("PySide6.QtCore", fromlist=["QSize"]).QSize(150,110))
+        self.list.setIconSize(QSize(150, 110))
         self.list.setWordWrap(True)
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.currentItemChanged.connect(self.preview)
         self.review_shortcuts = []
-        for key, choice in [("F",1),("E",-1)]:
+        for key, choice in [("F", 1), ("E", -1)]:
             shortcut = QShortcut(QKeySequence(key), self.list)
             shortcut.setContext(Qt.WidgetShortcut)
             shortcut.activated.connect(lambda c=choice: self.choose(c))
             self.review_shortcuts.append(shortcut)
-        layout.addWidget(self.list,2)
+        self.gallery_stack = QStackedWidget()
+        self.gallery_stack.addWidget(self.list)
+        self.empty = QLabel("No photos to show yet.\nChoose a folder and scan it to begin.")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setObjectName("muted")
+        self.gallery_stack.addWidget(self.empty)
+        gallery_layout.addWidget(self.gallery_stack, 1)
         pager = QHBoxLayout()
-        for label, delta in [("Previous page", -1), ("Next page", 1)]:
-            b = QPushButton(label)
-            b.clicked.connect(lambda checked=False,d=delta: self.turn_page(d))
-            pager.addWidget(b)
-        self.page_label = QLabel("")
-        pager.addWidget(self.page_label)
-        layout.addLayout(pager)
+        self.prev_page = QPushButton("Previous page")
+        self.next_page = QPushButton("Next page")
+        self.prev_page.clicked.connect(lambda: self.turn_page(-1))
+        self.next_page.clicked.connect(lambda: self.turn_page(1))
+        pager.addWidget(self.prev_page)
+        self.page_label = QLabel("No photos")
+        self.page_label.setAlignment(Qt.AlignCenter)
+        pager.addWidget(self.page_label, 1)
+        pager.addWidget(self.next_page)
+        gallery_layout.addLayout(pager)
+        splitter.addWidget(gallery_panel)
+
+        preview_panel = QWidget()
+        preview_layout = QVBoxLayout(preview_panel)
+        preview_layout.setContentsMargins(6, 0, 0, 0)
+        self.photo = PhotoPreview()
+        self.photo.setObjectName("preview")
+        preview_layout.addWidget(self.photo, 1)
+        self.photo_title = QLabel("Photo preview")
+        self.photo_title.setObjectName("section")
+        self.photo_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        preview_layout.addWidget(self.photo_title)
+        self.details = QLabel("")
+        self.details.setWordWrap(True)
+        self.details.setTextFormat(Qt.PlainText)
+        self.details.setAlignment(Qt.AlignTop)
+        details_scroll = QScrollArea()
+        details_scroll.setWidgetResizable(True)
+        details_scroll.setWidget(self.details)
+        details_scroll.setMaximumHeight(65)
+        details_scroll.setMinimumHeight(35)
+        preview_layout.addWidget(details_scroll)
         navigation = QHBoxLayout()
-        self.prev_photo = QPushButton("Previous photo")
-        self.next_photo = QPushButton("Next photo")
+        self.prev_photo = QPushButton("Previous")
+        self.next_photo = QPushButton("Next")
         self.prev_photo.setToolTip("Preview the previous photo. Left arrow also works in the gallery.")
         self.next_photo.setToolTip("Preview the next photo. Right arrow also works in the gallery.")
         self.prev_photo.clicked.connect(lambda: self.move_photo(-1))
         self.next_photo.clicked.connect(lambda: self.move_photo(1))
         navigation.addWidget(self.prev_photo)
         navigation.addWidget(self.next_photo)
-        layout.addLayout(navigation)
-        self.photo = QLabel("Select a photo to preview")
-        self.photo.setAlignment(Qt.AlignCenter)
-        self.photo.setMinimumHeight(160)
-        layout.addWidget(self.photo,2)
-        self.details = QLabel("")
-        self.details.setWordWrap(True)
-        layout.addWidget(self.details)
-        row = QHBoxLayout()
-        for label, choice in [("Favorite",1),("Exclude",-1),("Clear choice",0)]:
-            b = QPushButton(label)
-            b.setToolTip({"Favorite": "Mark this photo for export.",
-                          "Exclude": "Hide this photo from the shortlist.",
-                          "Clear choice": "Remove the favorite or exclusion mark."}[label])
-            b.clicked.connect(lambda checked=False,c=choice: self.choose(c))
-            row.addWidget(b)
-        help_button = QPushButton("Help")
-        help_button.setToolTip("Open the step-by-step guide.")
-        help_button.clicked.connect(self.show_help)
-        row.addWidget(help_button)
-        export = QPushButton("Export favorites")
-        export.setToolTip("Copy your favorite original photos into monthly folders.")
-        export.clicked.connect(lambda: self.export(False))
-        row.addWidget(export)
-        combined = QPushButton("Export shortlist + favorites")
-        combined.setToolTip("Copy current monthly shortlists and all favorites, including unscored favorites.")
-        combined.clicked.connect(lambda: self.export(True))
-        row.addWidget(combined)
-        close = QPushButton("Exit")
-        close.clicked.connect(self.close)
-        row.addWidget(close)
-        layout.addLayout(row)
+        preview_layout.addLayout(navigation)
+        review_actions = QHBoxLayout()
+        self.choice_buttons = []
+        for label, choice in [("Favorite", 1), ("Exclude", -1), ("Clear choice", 0)]:
+            button = QPushButton(label)
+            button.setToolTip({1: "Mark this photo for export (F in gallery).",
+                               -1: "Hide this photo from the shortlist (E in gallery).",
+                               0: "Remove the favorite or exclusion mark."}[choice])
+            button.clicked.connect(lambda checked=False, c=choice: self.choose(c))
+            review_actions.addWidget(button)
+            self.choice_buttons.append(button)
+        preview_layout.addLayout(review_actions)
+        splitter.addWidget(preview_panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([620, 400])
+        layout.addWidget(splitter, 1)
+        self.apply_theme()
+        self.update_gallery_state()
         if (self.project_dir / 'calendar.db').exists():
             initialize_database().close()
         self.setWindowTitle("Calendar Curator — " + self.project_dir.name)
@@ -247,6 +359,66 @@ class Window(QWidget):
         for signal in (self.folder.textChanged, self.year.valueChanged, self.limit.valueChanged,
                        self.use_quick.toggled, self.quick_limit.valueChanged, self.model.currentTextChanged):
             signal.connect(lambda *args: self.save_timer.start())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "review_heading"):
+            compact = event.size().height() < 650
+            self.heading.setVisible(not compact)
+            self.subtitle.setVisible(not compact)
+            self.review_heading.setVisible(not compact)
+
+    def apply_theme(self):
+        self.setStyleSheet("""
+            QWidget { color: #233346; font-size: 13px; }
+            QWidget#heading { font-size: 25px; font-weight: 700; color: #17364b; }
+            QWidget#section { font-size: 18px; font-weight: 600; }
+            QWidget#muted { color: #526579; }
+            QFrame#panel { background: #edf3f6; border: 1px solid #d5e0e6; border-radius: 9px; }
+            QPushButton, QToolButton, QComboBox, QSpinBox, QDateEdit, QLineEdit {
+                background: #ffffff; border: 1px solid #b8c6d0; border-radius: 5px;
+                padding: 5px 8px; min-height: 20px;
+            }
+            QPushButton:hover, QToolButton:hover { background: #e1edf2; }
+            QPushButton#primary { background: #176779; color: white; border-color: #176779; font-weight: 600; }
+            QPushButton#primary:hover { background: #125565; }
+            QPushButton:disabled { color: #83909b; background: #e8edf0; }
+            QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus {
+                border: 2px solid #20788c;
+            }
+            QListWidget, QScrollArea { background: #ffffff; border: 1px solid #d2dce2; border-radius: 6px; }
+            QListWidget::item { padding: 5px; border-radius: 4px; }
+            QListWidget::item:selected { background: #cce5eb; color: #17364b; }
+            QLabel#preview { background: #e7edf1; border: 1px solid #d2dce2; border-radius: 7px; color: #526579; }
+            QProgressBar { background: #dce5ea; border: none; border-radius: 3px; }
+            QProgressBar::chunk { background: #20788c; border-radius: 3px; }
+        """)
+
+    def toggle_options(self, expanded):
+        self.options_panel.setVisible(expanded)
+        self.options_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+
+    def update_gallery_state(self):
+        has_items = self.list.count() > 0
+        self.gallery_stack.setCurrentWidget(self.list if has_items else self.empty)
+        if not has_items:
+            self.photo.clear_image()
+            self.details.clear()
+            self.photo_title.setText("Photo preview")
+        selected = self.list.currentItem() is not None
+        for button in self.choice_buttons:
+            button.setEnabled(selected)
+        self.prev_photo.setEnabled(has_items)
+        self.next_photo.setEnabled(has_items)
+        self.prev_page.setEnabled(self.page > 0)
+        self.next_page.setEnabled((self.page + 1) * 100 < self.total)
+        shortlist = self.filter.currentIndex() == 0
+        self.limit.setEnabled(shortlist)
+        self.limit_label.setEnabled(shortlist)
+        if self.project_dir.joinpath("calendar.db").exists():
+            self.empty.setText("No photos match this view. Try All photos or scan and analyze your folder.")
+        else:
+            self.empty.setText("No photos yet. Choose a folder above and select Scan folder.")
 
     @contextmanager
     def db(self):
@@ -262,12 +434,12 @@ class Window(QWidget):
 <h2>Getting started</h2>
 <ol>
 <li>Choose your local photo folder with <b>Browse</b> and set the year.</li>
-<li>Start Ollama locally. Use <b>Check local models</b> to confirm your model is available. The default is qwen3-vl:4b.</li>
-<li>Click <b>Scan</b> to find photos and create thumbnails.</li>
-<li>Optionally click <b>Quick review</b>. Enable the candidate limit and choose how many photos per month to analyze deeply.</li>
+<li>Start Ollama locally. Open <b>Analysis options</b> and use <b>Check local models</b> to confirm your model is available. The default is qwen3-vl:4b.</li>
+<li>Click <b>Scan folder</b> to find photos and create thumbnails.</li>
+<li>Optionally click <b>Quick review</b>. Open <b>Analysis options</b>, enable the candidate limit and choose how many photos per month to analyze deeply.</li>
 <li>Click <b>Analyze / Resume</b>. Watch the progress, average time and estimate. <b>Stop</b> saves completed results.</li>
 <li>Choose a month and browse the <b>Shortlist</b>. Use <b>All photos</b> to see alternatives. Mark favorites or exclude photos.</li>
-<li>Click <b>Export favorites</b> to copy the originals into monthly folders.</li>
+<li>Use <b>Export → Export favorites</b> to copy the originals into monthly folders.</li>
 </ol>
 <p><b>Privacy</b> Keep Ollama cloud disabled and use a trusted local server. Quick review runs locally. For strict offline use, disconnect networking.</p>
 <p>Hover over buttons for a short explanation.</p>
@@ -457,6 +629,9 @@ class Window(QWidget):
         self.last_error = ""
         self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText(),
                                          str(self.quick_limit.value() if self.use_quick.isChecked() else 0)]))
+        self.stop_button.setEnabled(True)
+        self.progress.show()
+        for label in (self.count_label, self.eta_label, self.average_label): label.show()
         self.progress.setRange(0,0)
         self.count_label.setText("Counting photos…")
         self.timings.clear()
@@ -465,7 +640,7 @@ class Window(QWidget):
         self.analyzed = 0
         self.eta_label.setText("Estimated time remaining — calculating")
         self.status.setText("Working…")
-        for b in self.buttons: b.setEnabled(False)
+        for b in (*self.buttons, self.folder, self.browse_button, self.year, self.options_panel): b.setEnabled(False)
 
     def output(self):
         self.buf += bytes(self.proc.readAllStandardOutput()).decode("utf-8",errors="replace")
@@ -551,6 +726,12 @@ class Window(QWidget):
             self.status.setText(f"Analyzing {name} · {elapsed // 60:02d}:{elapsed % 60:02d} elapsed")
             self.update_eta()
 
+    def process_error(self, error):
+        self.status.setText(self.proc.errorString())
+        if error == QProcess.FailedToStart:
+            self.last_error = self.proc.errorString()
+            self.finished(-1)
+
     def stop(self):
         if self.proc.state() != QProcess.NotRunning:
             self.stopping = True
@@ -570,7 +751,8 @@ class Window(QWidget):
         self.progress.setRange(0,100)
         if self.stopping or not args or args[0] != 0:
             self.status.setText("Stopped")
-        for b in self.buttons: b.setEnabled(True)
+        for b in (*self.buttons, self.folder, self.browse_button, self.year, self.options_panel): b.setEnabled(True)
+        self.stop_button.setEnabled(False)
         message = "Stopped. Completed results saved." if self.stopping else "Worker finished."
         if self.last_error: message += " Last error: " + self.last_error
         self.status.setText(message)
@@ -588,6 +770,9 @@ class Window(QWidget):
         if not (self.project_dir/"calendar.db").exists():
             self.month.clear()
             self.list.clear()
+            self.page = self.total = 0
+            self.page_label.setText("No photos")
+            self.update_gallery_state()
             return
         with self.db() as db:
             if self.period.currentIndex() == 1:
@@ -611,11 +796,18 @@ class Window(QWidget):
         self.page = max(0, min(self.page + delta, max(0, (self.total-1)//100)))
         self.gallery()
 
-    def gallery(self, *args):
+    def gallery(self, *args, preferred_path=None, fallback_row=0):
         self.list.clear()
         self.total = 0
+        if not (self.project_dir / "calendar.db").exists():
+            self.page_label.setText("No photos")
+            self.update_gallery_state()
+            return
         period = self.period.currentIndex()
-        if period != 2 and not self.month.currentText(): return
+        if period != 2 and not self.month.currentText():
+            self.page_label.setText("No photos")
+            self.update_gallery_state()
+            return
         mode = self.filter.currentIndex()
         month = self.month.currentText()
         if period == 1:
@@ -625,6 +817,7 @@ class Window(QWidget):
             end = self.end_date.date().toString("yyyy-MM-dd")
             if start > end:
                 self.page_label.setText("Start date must be before end date")
+                self.update_gallery_state()
                 return
             predicate, period_args = "capture_date BETWEEN ? AND ?", (start,end)
         else:
@@ -661,6 +854,12 @@ class Window(QWidget):
             thumb = thumbnail_path(path, signature)
             if thumb.exists(): item.setIcon(QIcon(str(thumb)))
             self.list.addItem(item)
+        if self.list.count():
+            row = next((i for i in range(self.list.count()) if self.list.item(i).data(Qt.UserRole) == preferred_path),
+                       min(max(0, fallback_row), self.list.count() - 1))
+            self.list.setCurrentRow(row)
+        self.update_gallery_state()
+
     def move_photo(self, delta):
         if not self.list.count(): return
         row = self.list.currentRow()
@@ -678,7 +877,12 @@ class Window(QWidget):
             self.list.setCurrentRow(target)
 
     def preview(self,item,previous=None):
-        if not item: return
+        if not item:
+            self.photo.clear_image()
+            self.details.clear()
+            self.photo_title.setText("Photo preview")
+            return
+        self.photo_title.setText(Path(item.data(Qt.UserRole)).name)
         with self.db() as db:
             details = db.execute("SELECT description,reason,date_source FROM photos WHERE path=?",
                                  (item.data(Qt.UserRole),)).fetchone()
@@ -696,8 +900,12 @@ class Window(QWidget):
                 im.save(b,"PNG")
                 pix = QPixmap()
                 pix.loadFromData(b.getvalue())
-                self.photo.setPixmap(pix.scaled(self.photo.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
-        except Exception as e: self.status.setText(str(e))
+                self.photo.set_image(pix)
+        except Exception as e:
+            self.photo.clear_image()
+            self.status.setText(str(e))
+        for button in self.choice_buttons:
+            button.setEnabled(True)
 
     def choose(self,c):
         item = self.list.currentItem()
@@ -705,12 +913,8 @@ class Window(QWidget):
         path = item.data(Qt.UserRole)
         old_row = self.list.currentRow()
         with self.db() as db: db.execute("UPDATE photos SET choice=? WHERE path=?",(c,path))
-        self.gallery()
-        if self.list.count():
-            # Keep reviewing at the same position if the marked image disappears.
-            matching = next((i for i in range(self.list.count())
-                             if self.list.item(i).data(Qt.UserRole)==path), None)
-            self.list.setCurrentRow(matching if matching is not None else min(old_row,self.list.count()-1))
+        # Keep the current photo selected, or the nearest remaining photo if it disappears.
+        self.gallery(preferred_path=path, fallback_row=old_row)
 
     def export(self, include_shortlist=False):
         import shutil
