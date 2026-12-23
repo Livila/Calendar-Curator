@@ -1,4 +1,5 @@
 from string import Template
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
@@ -30,6 +31,12 @@ QPushButton, QToolButton, QComboBox, QSpinBox, QDateEdit, QLineEdit, QTextEdit, 
     padding: 5px 8px; min-height: 20px;
 }
 QComboBox { padding-right: 28px; }
+QComboBox::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid $border; }
+QComboBox::down-arrow, QSpinBox::down-arrow, QDateEdit::down-arrow { image: url("$down"); width: 12px; height: 12px; }
+QSpinBox::up-arrow, QDateEdit::up-arrow { image: url("$up"); width: 12px; height: 12px; }
+QSpinBox, QDateEdit { padding-right: 24px; }
+QSpinBox::up-button, QDateEdit::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 20px; border-left: 1px solid $border; }
+QSpinBox::down-button, QDateEdit::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border-left: 1px solid $border; }
 QComboBox QAbstractItemView::item { padding: 5px 10px; }
 QPushButton:hover, QToolButton:hover, QComboBox:hover { background: $hover; }
 QPushButton#primary { background: $accent; color: $accent_text; border-color: $accent; font-weight: 600; }
@@ -74,4 +81,6 @@ def system_mode(scheme=None):
     return "Dark" if QApplication.palette().color(QPalette.Window).lightness() < 128 else "Light"
 
 def stylesheet(mode):
-    return STYLE.substitute(COLORS[mode])
+    arrows = Path(__file__).resolve().parent / "assets" / "arrows"
+    return STYLE.substitute(COLORS[mode], up=(arrows / "up.svg").as_posix(),
+                            down=(arrows / "down.svg").as_posix())
