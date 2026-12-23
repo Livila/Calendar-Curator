@@ -9,7 +9,7 @@ from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
-from worker import thumbnail_path
+from worker import thumbnail_path, near_duplicate, DEFAULT_MODEL, connect as initialize_database
 pillow_heif.register_heif_opener()
 BASE = Path(__file__).resolve().parent
 
@@ -50,6 +50,15 @@ class Window(QWidget):
         stop.clicked.connect(self.stop)
         row.addWidget(stop)
         layout.addLayout(row)
+        modelrow = QHBoxLayout()
+        modelrow.addWidget(QLabel("Local model"))
+        self.model = QComboBox()
+        self.model.addItem(DEFAULT_MODEL)
+        modelrow.addWidget(self.model)
+        refresh = QPushButton("Check local models")
+        refresh.clicked.connect(self.check_models)
+        modelrow.addWidget(refresh)
+        layout.addLayout(modelrow)
         self.progress = QProgressBar()
         self.progress.setRange(0,100)
         layout.addWidget(self.progress)
@@ -60,7 +69,7 @@ class Window(QWidget):
         layout.addWidget(self.month)
         self.page = 0
         self.filter = QComboBox()
-        self.filter.addItems(["Shortlist", "All photos", "Favorites", "Excluded"])
+        self.filter.addItems(["Shortlist", "All photos", "Favorites", "Excluded", "Dates to review"])
         self.filter.currentIndexChanged.connect(self.reset_page)
         filters = QHBoxLayout()
         filters.addWidget(self.filter)
@@ -107,6 +116,8 @@ class Window(QWidget):
         close.clicked.connect(self.close)
         row.addWidget(close)
         layout.addLayout(row)
+        if (BASE / 'data' / 'calendar.db').exists():
+            initialize_database().close()
         self.reload()
 
     @contextmanager
@@ -117,6 +128,27 @@ class Window(QWidget):
                 yield db
         finally:
             db.close()
+
+    def check_models(self):
+        if getattr(self, "model_check", None) and self.model_check.state() != QProcess.NotRunning:
+            return
+        self.model_check = QProcess(self)
+        self.model_check.finished.connect(self.models_ready)
+        self.model_check.start(sys.executable, [str(BASE/"worker.py"), "--models"])
+        self.status.setText("Checking local Ollama…")
+
+    def models_ready(self, code, status):
+        try:
+            result = json.loads(bytes(self.model_check.readAllStandardOutput()).decode("utf-8"))
+            if "error" in result: raise RuntimeError(result["error"])
+            current = self.model.currentText()
+            self.model.clear()
+            names = list(dict.fromkeys([DEFAULT_MODEL] + result["models"]))
+            self.model.addItems(names)
+            self.model.setCurrentText(current if current in names else DEFAULT_MODEL)
+            self.status.setText("Local Ollama reachable. Models checked again before analysis.")
+        except Exception as exc:
+            self.status.setText("Local Ollama check failed: " + str(exc))
 
     def browse(self):
         p = QFileDialog.getExistingDirectory(self,"Photo folder")
@@ -133,7 +165,7 @@ class Window(QWidget):
         self.count = 0
         self.stopping = False
         self.last_error = ""
-        self.proc.start(sys.executable,[str(BASE/"worker.py"),self.folder.text(),str(self.year.value()),mode])
+        self.proc.start(sys.executable,[str(BASE/"worker.py"),self.folder.text(),str(self.year.value()),mode,self.model.currentText()])
         self.progress.setRange(0,0)
         self.status.setText("Working…")
         for b in self.buttons: b.setEnabled(False)
@@ -199,20 +231,29 @@ class Window(QWidget):
         month = self.month.currentText()
         with self.db() as db:
             if mode == 0:
-                query = ("SELECT path,stamp,score,choice FROM photos WHERE month=? "
-                         "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path LIMIT ?")
-                params = (month, self.limit.value())
+                candidates = db.execute(
+                    "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE month=? "
+                    "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path", (month,)).fetchall()
+                selected = []
+                for row in candidates:
+                    if any(near_duplicate(row[4], other[4]) for other in selected):
+                        continue
+                    selected.append(row)
+                    if len(selected) >= self.limit.value(): break
+                self.total = len(selected)
+                self.page = min(self.page, max(0,(self.total-1)//100))
+                rows = [r[:4] for r in selected[self.page*100:(self.page+1)*100]]
             else:
-                condition = {1: "", 2: " AND choice=1", 3: " AND choice=-1"}[mode]
-                query = ("SELECT path,stamp,score,choice FROM photos WHERE month=?" +
-                         condition + " ORDER BY score DESC, path")
-                params = (month,)
-            self.total = db.execute("SELECT COUNT(*) FROM (" + query + ")", params).fetchone()[0]
-            self.page = min(self.page, max(0, (self.total-1)//100))
-            rows = db.execute(query + " LIMIT 100 OFFSET ?" if mode != 0 else
-                              "SELECT * FROM (" + query + ") LIMIT 100 OFFSET ?",
-                              params+(self.page*100,)).fetchall()
-        self.page_label.setText(f"Page {self.page+1} · {self.total} photos")
+                condition = {1:"", 2:" AND choice=1", 3:" AND choice=-1",
+                             4:" AND date_source='Modified'"}[mode]
+                query = " FROM photos WHERE month=?" + condition
+                self.total = db.execute("SELECT COUNT(*)" + query, (month,)).fetchone()[0]
+                self.page = min(self.page, max(0,(self.total-1)//100))
+                rows = db.execute("SELECT path,stamp,score,choice" + query +
+                                  " ORDER BY score DESC, path LIMIT 100 OFFSET ?",
+                                  (month,self.page*100)).fetchall()
+        self.page_label.setText(f"Page {self.page+1} · {self.total} photos" +
+                                (" · Analyze to populate shortlist" if mode == 0 and not self.total else ""))
         for path,signature,score,choice in rows:
             mark = {1:"★ ",-1:"Excluded · ",0:""}[choice]
             item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
@@ -223,9 +264,13 @@ class Window(QWidget):
     def preview(self,item,previous=None):
         if not item: return
         with self.db() as db:
-            details = db.execute("SELECT description,reason FROM photos WHERE path=?",
+            details = db.execute("SELECT description,reason,date_source FROM photos WHERE path=?",
                                  (item.data(Qt.UserRole),)).fetchone()
-        self.details.setText(" · ".join(v for v in (details or ()) if v))
+        if details:
+            warning = "Capture date missing — using file modified date" if details[2] == "Modified" else ""
+            self.details.setText(" · ".join(v for v in (*details[:2], warning) if v))
+        else:
+            self.details.clear()
         try:
             with Image.open(item.data(Qt.UserRole)) as im:
                 im.thumbnail((1200,800))

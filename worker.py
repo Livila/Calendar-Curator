@@ -19,6 +19,10 @@ def connect():
     db = sqlite3.connect(DATA / "calendar.db", timeout=15)
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, stamp TEXT, month TEXT, date_source TEXT, score INTEGER, description TEXT, reason TEXT, choice INTEGER DEFAULT 0)")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
+    for name in ("fingerprint", "model"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE photos ADD COLUMN {name} TEXT")
     db.commit()
     return db
 
@@ -32,10 +36,28 @@ def stamp(path):
     s = path.stat()
     return f"{s.st_size}:{s.st_mtime_ns}"
 
-def verify_local_model():
+DEFAULT_MODEL = "qwen3-vl:4b"
+
+def fingerprint(image):
+    small = ImageOps.exif_transpose(image).convert("L").resize((9, 8))
+    pixels = small.tobytes()
+    value = 0
+    for y in range(8):
+        for x in range(8):
+            value = (value << 1) | (pixels[y*9+x] > pixels[y*9+x+1])
+    return f"{value:016x}"
+
+def near_duplicate(a, b, threshold=5):
+    if not a or not b:
+        return False
+    return (int(a, 16) ^ int(b, 16)).bit_count() <= threshold
+
+def verify_local_model(model=DEFAULT_MODEL):
+    if not model or "cloud" in model.lower():
+        raise RuntimeError("Cloud models are disabled")
     conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=15)
     try:
-        conn.request("POST", "/api/show", json.dumps({"model":"qwen3-vl:4b"}), {"Content-Type":"application/json"})
+        conn.request("POST", "/api/show", json.dumps({"model":model}), {"Content-Type":"application/json"})
         response = conn.getresponse()
         if response.status != 200:
             raise RuntimeError("Local model not available")
@@ -45,12 +67,12 @@ def verify_local_model():
     finally:
         conn.close()
 
-def local_score(image):
+def local_score(image, model=DEFAULT_MODEL):
     buf = io.BytesIO()
     image.thumbnail((1024, 1024))
     image.convert("RGB").save(buf, "JPEG", quality=85)
     schema = {"type":"object","properties":{"score":{"type":"integer","minimum":0,"maximum":10},"description":{"type":"string"},"reason":{"type":"string"}},"required":["score","description","reason"]}
-    body = {"model":"qwen3-vl:4b","stream":False,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":"Rate this photo 0-10 for a personal memory calendar using visible composition, clarity and memorable moments. Describe briefly and explain the score. Do not infer identities.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
+    body = {"model":model,"stream":False,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":"Rate this photo 0-10 for a personal memory calendar using visible composition, clarity and memorable moments. Describe briefly and explain the score. Do not infer identities.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
     conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=300)
     try:
         conn.request("POST", "/api/chat", json.dumps(body), {"Content-Type":"application/json"})
@@ -66,21 +88,23 @@ def local_score(image):
     finally:
         conn.close()
 
-def run(folder, year, mode):
+def run(folder, year, mode, model=DEFAULT_MODEL):
     if mode == "analyze":
         try:
-            verify_local_model()
+            verify_local_model(model)
         except Exception as e:
             print(json.dumps({"error":"Local model check failed: "+str(e)}), flush=True)
             return
     db = connect()
     root = Path(folder).resolve()
     for path in root.rglob("*"):
+        if path.resolve().is_relative_to(DATA.resolve()):
+            continue
         if not path.is_file() or path.suffix.lower() not in {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}:
             continue
         try:
             key, sig = str(path), stamp(path)
-            old = db.execute("SELECT stamp,score FROM photos WHERE path=?", (key,)).fetchone()
+            old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
             with Image.open(path) as im:
                 exif = im.getexif()
                 try:
@@ -104,16 +128,21 @@ def run(folder, year, mode):
                     small = ImageOps.exif_transpose(im)
                     small.thumbnail((240,180))
                     small.convert("RGB").save(thumb, "JPEG", quality=82)
-                if old and old[0] == sig and (mode == "scan" or old[1] is not None):
+                if old and old[0] == sig and not old[3]:
+                    db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
+                    db.commit()
+                if old and old[0] == sig and (mode == "scan" or (old[1] is not None and old[2] == model)):
                     continue
                 if not old or old[0] != sig:
-                    db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, choice=0", (key,sig,month,origin))
+                    db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, choice=0", (key,sig,month,origin))
                     db.commit()
+                db.execute("UPDATE photos SET fingerprint=? WHERE path=? AND fingerprint IS NULL", (fingerprint(im),key))
+                db.commit()
                 if mode == "analyze":
                     im.thumbnail((1400,1400))
                     preview = ImageOps.exif_transpose(im)
-                    score, desc, reason = local_score(preview)
-                    db.execute("UPDATE photos SET score=?,description=?,reason=? WHERE path=?", (score,desc,reason,key))
+                    score, desc, reason = local_score(preview, model)
+                    db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=?", (score,desc,reason,model,key))
                     db.commit()
             print(json.dumps({"progress":str(path)}), flush=True)
         except (ConnectionError, TimeoutError, OSError, RuntimeError) as e:
@@ -122,8 +151,26 @@ def run(folder, year, mode):
             print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
     db.close()
 
+def list_models():
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=10)
+    try:
+        conn.request("GET", "/api/tags")
+        response = conn.getresponse()
+        if response.status != 200: raise RuntimeError(f"Ollama returned {response.status}")
+        models = json.loads(response.read()).get("models", [])
+        names = [m["name"] for m in models if m.get("name") and
+                 "cloud" not in m["name"].lower() and not m.get("remote_model") and not m.get("remote_host")]
+        print(json.dumps({"models": names}), flush=True)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}), flush=True)
+    finally:
+        conn.close()
+
 if __name__ == "__main__":
-    run(*sys.argv[1:4])
+    if sys.argv[1:] == ["--models"]:
+        list_models()
+    else:
+        run(*sys.argv[1:5])
 
 
 
