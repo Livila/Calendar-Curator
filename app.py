@@ -328,6 +328,7 @@ class Window(QWidget):
         self.details = QLabel("")
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
+        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         self.details.setAlignment(Qt.AlignTop)
         details_scroll = QScrollArea()
         details_scroll.setWidgetResizable(True)
