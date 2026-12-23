@@ -193,6 +193,10 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
         quick_scores = dict(db.execute("SELECT path,quick_score FROM photos"))
         paths.sort(key=lambda p: (choices.get(str(p), 0) == 1,
                                   -(quick_scores.get(str(p)) or 0), str(p)))
+    if mode == "analyze":
+        pending = sum(1 for path in paths if not (
+            (row := db.execute("SELECT stamp,score,model FROM photos WHERE path=?", (str(path),)).fetchone())
+            and row[0] == stamp(path) and row[1] is not None and row[2] == model))
     total = len(paths)
     emit(phase="count", processed=0, total=total, remaining=total, percent=0,
          pending=pending if mode == "analyze" else None)
