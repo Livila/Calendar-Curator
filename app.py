@@ -267,6 +267,8 @@ class Window(QWidget):
                 elif event.get("phase") == "count":
                     if event.get("pending") is not None:
                         self.pending = event["pending"]
+                        if event.get("pass_type") == "quick":
+                            self.pending = self.pending + self.analyzed
                         self.update_eta()
                     self.progress.setRange(0,100)
                     self.progress.setValue(event["percent"])
@@ -281,6 +283,14 @@ class Window(QWidget):
                     self.active_image = (event["file"], time.monotonic())
                     self.clock.start()
                     self.update_elapsed()
+                elif event.get("phase") == "quick_analyzed":
+                    self.last_seconds = event["seconds"]
+                    self.timings.append(self.last_seconds)
+                    self.analyzed += 1
+                    average = sum(self.timings) / len(self.timings)
+                    self.average_label.setText(
+                        f"Average time per quick image {average:.3f}s · last {len(self.timings)}")
+                    self.update_eta()
                 elif event.get("phase") == "analyzed":
                     self.clock.stop()
                     self.active_image = None

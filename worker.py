@@ -118,19 +118,23 @@ def quick_review(folder, year, model=DEFAULT_MODEL):
                       (str(year) + "-%",)).fetchall()
     rows = [(Path(p), sig) for p, sig in rows if Path(p).is_relative_to(root) and Path(p).is_file()
             and stamp(Path(p)) == sig]
-    emit(phase="count", processed=0, failed=0, total=len(rows), remaining=len(rows), percent=0)
+    emit(phase="count", processed=0, failed=0, total=len(rows), remaining=len(rows), percent=0,
+         pending=len(rows), pass_type="quick")
     failed = 0
     for i, (path, sig) in enumerate(rows, 1):
         try:
+            started = time.monotonic()
             with Image.open(path) as image:
                 score = quality_score(image)
             db.execute("UPDATE photos SET quick_score=? WHERE path=? AND stamp=?", (score,str(path),sig))
             db.commit()
+            emit(phase="quick_analyzed", seconds=time.monotonic()-started)
         except Exception as exc:
             failed += 1
             emit(error=f"Quick review failed: {path.name}: {exc}")
         emit(phase="count", processed=i-failed, failed=failed, total=len(rows),
-             remaining=len(rows)-i, percent=round(100*i/len(rows)))
+             remaining=len(rows)-i, percent=round(100*i/len(rows)),
+             pending=len(rows)-i, pass_type="quick")
     db.close()
     emit(phase="quick_finished")
 
