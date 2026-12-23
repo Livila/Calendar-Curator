@@ -1,0 +1,279 @@
+from contextlib import contextmanager
+import json
+import sqlite3
+import sys
+import subprocess
+from pathlib import Path
+from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtGui import QPixmap, QIcon
+from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
+import pillow_heif
+from PIL import Image, ImageOps
+from worker import thumbnail_path
+pillow_heif.register_heif_opener()
+BASE = Path(__file__).resolve().parent
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Calendar Curator")
+        self.resize(1000,700)
+        self.proc = QProcess(self)
+        self.proc.readyReadStandardOutput.connect(self.output)
+        self.proc.finished.connect(self.finished)
+        self.proc.errorOccurred.connect(lambda e: self.status.setText(self.proc.errorString()))
+        self.stopping = False
+        self.last_error = ""
+        self.buf = ""
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.folder = QLineEdit()
+        self.folder.setPlaceholderText("Choose your photo folder")
+        row.addWidget(self.folder)
+        browse = QPushButton("Browse")
+        browse.clicked.connect(self.browse)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        self.year = QSpinBox()
+        self.year.setRange(1900,2100)
+        self.year.setValue(2026)
+        row.addWidget(QLabel("Year"))
+        row.addWidget(self.year)
+        self.buttons = []
+        for label, mode in [("Scan","scan"),("Analyze / Resume","analyze")]:
+            b = QPushButton(label)
+            b.clicked.connect(lambda checked=False,m=mode: self.start(m))
+            row.addWidget(b)
+            self.buttons.append(b)
+        stop = QPushButton("Stop")
+        stop.clicked.connect(self.stop)
+        row.addWidget(stop)
+        layout.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0,100)
+        layout.addWidget(self.progress)
+        self.status = QLabel("Ready · Local model: qwen3-vl:4b")
+        layout.addWidget(self.status)
+        self.month = QComboBox()
+        self.month.currentIndexChanged.connect(self.reset_page)
+        layout.addWidget(self.month)
+        self.page = 0
+        self.filter = QComboBox()
+        self.filter.addItems(["Shortlist", "All photos", "Favorites", "Excluded"])
+        self.filter.currentIndexChanged.connect(self.reset_page)
+        filters = QHBoxLayout()
+        filters.addWidget(self.filter)
+        filters.addWidget(QLabel("Shortlist per month"))
+        self.limit = QSpinBox()
+        self.limit.setRange(1, 100)
+        self.limit.setValue(5)
+        self.limit.valueChanged.connect(self.reset_page)
+        filters.addWidget(self.limit)
+        filters.addStretch()
+        layout.addLayout(filters)
+        self.list = QListWidget()
+        self.list.setViewMode(QListWidget.IconMode)
+        self.list.setResizeMode(QListWidget.Adjust)
+        self.list.setMovement(QListWidget.Static)
+        self.list.setIconSize(__import__("PySide6.QtCore", fromlist=["QSize"]).QSize(150,110))
+        self.list.setWordWrap(True)
+        self.list.currentItemChanged.connect(self.preview)
+        layout.addWidget(self.list,2)
+        pager = QHBoxLayout()
+        for label, delta in [("Previous", -1), ("Next", 1)]:
+            b = QPushButton(label)
+            b.clicked.connect(lambda checked=False,d=delta: self.turn_page(d))
+            pager.addWidget(b)
+        self.page_label = QLabel("")
+        pager.addWidget(self.page_label)
+        layout.addLayout(pager)
+        self.photo = QLabel("Select a photo to preview")
+        self.photo.setAlignment(Qt.AlignCenter)
+        self.photo.setMinimumHeight(160)
+        layout.addWidget(self.photo,2)
+        self.details = QLabel("")
+        self.details.setWordWrap(True)
+        layout.addWidget(self.details)
+        row = QHBoxLayout()
+        for label, choice in [("Favorite",1),("Exclude",-1),("Clear choice",0)]:
+            b = QPushButton(label)
+            b.clicked.connect(lambda checked=False,c=choice: self.choose(c))
+            row.addWidget(b)
+        export = QPushButton("Export favorites")
+        export.clicked.connect(self.export)
+        row.addWidget(export)
+        close = QPushButton("Exit")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        layout.addLayout(row)
+        self.reload()
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(BASE / "data" / "calendar.db", timeout=10)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def browse(self):
+        p = QFileDialog.getExistingDirectory(self,"Photo folder")
+        if p: self.folder.setText(p)
+
+    def start(self, mode):
+        if self.proc.state() != QProcess.NotRunning: return
+        if not Path(self.folder.text()).is_dir() or not self.folder.text():
+            self.status.setText("Choose an existing folder first")
+            return
+        self.stopping = False
+        self.last_error = ""
+        self.buf = ""
+        self.count = 0
+        self.stopping = False
+        self.last_error = ""
+        self.proc.start(sys.executable,[str(BASE/"worker.py"),self.folder.text(),str(self.year.value()),mode])
+        self.progress.setRange(0,0)
+        self.status.setText("Working…")
+        for b in self.buttons: b.setEnabled(False)
+
+    def output(self):
+        self.buf += bytes(self.proc.readAllStandardOutput()).decode("utf-8",errors="replace")
+        while "\n" in self.buf:
+            line,self.buf = self.buf.split("\n",1)
+            try:
+                event = json.loads(line)
+                if "error" in event:
+                    self.last_error = event["error"]
+                    self.status.setText(self.last_error)
+                else:
+                    self.count += 1
+                    self.status.setText(f"Processed {self.count}: {Path(event['progress']).name}")
+            except (ValueError, KeyError): pass
+
+    def stop(self):
+        if self.proc.state() != QProcess.NotRunning:
+            self.stopping = True
+            self.status.setText("Stopping worker…")
+            self.proc.terminate()
+            QTimer.singleShot(800,self.force_stop)
+
+    def force_stop(self):
+        if self.stopping and self.proc.state() != QProcess.NotRunning:
+            self.proc.kill()
+
+    def finished(self,*args):
+        self.progress.setRange(0,100)
+        self.progress.setValue(0 if self.stopping or not args or args[0] != 0 else 100)
+        for b in self.buttons: b.setEnabled(True)
+        message = "Stopped. Completed results saved." if self.stopping else "Worker finished."
+        if self.last_error: message += " Last error: " + self.last_error
+        self.status.setText(message)
+        self.stopping = False
+        self.reload()
+    def reload(self):
+        if not (BASE/"data"/"calendar.db").exists(): return
+        with self.db() as db:
+            months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos ORDER BY month")]
+        self.month.blockSignals(True)
+        self.month.clear()
+        self.month.addItems(months)
+        self.month.blockSignals(False)
+        self.page = 0
+        self.gallery()
+
+    def reset_page(self, *args):
+        self.page = 0
+        self.gallery()
+
+    def turn_page(self, delta):
+        self.page = max(0, min(self.page + delta, max(0, (self.total-1)//100)))
+        self.gallery()
+
+    def gallery(self, *args):
+        self.list.clear()
+        self.total = 0
+        if not self.month.currentText(): return
+        mode = self.filter.currentIndex()
+        month = self.month.currentText()
+        with self.db() as db:
+            if mode == 0:
+                query = ("SELECT path,stamp,score,choice FROM photos WHERE month=? "
+                         "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path LIMIT ?")
+                params = (month, self.limit.value())
+            else:
+                condition = {1: "", 2: " AND choice=1", 3: " AND choice=-1"}[mode]
+                query = ("SELECT path,stamp,score,choice FROM photos WHERE month=?" +
+                         condition + " ORDER BY score DESC, path")
+                params = (month,)
+            self.total = db.execute("SELECT COUNT(*) FROM (" + query + ")", params).fetchone()[0]
+            self.page = min(self.page, max(0, (self.total-1)//100))
+            rows = db.execute(query + " LIMIT 100 OFFSET ?" if mode != 0 else
+                              "SELECT * FROM (" + query + ") LIMIT 100 OFFSET ?",
+                              params+(self.page*100,)).fetchall()
+        self.page_label.setText(f"Page {self.page+1} · {self.total} photos")
+        for path,signature,score,choice in rows:
+            mark = {1:"★ ",-1:"Excluded · ",0:""}[choice]
+            item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
+            item.setData(Qt.UserRole,path)
+            thumb = thumbnail_path(path, signature)
+            if thumb.exists(): item.setIcon(QIcon(str(thumb)))
+            self.list.addItem(item)
+    def preview(self,item,previous=None):
+        if not item: return
+        with self.db() as db:
+            details = db.execute("SELECT description,reason FROM photos WHERE path=?",
+                                 (item.data(Qt.UserRole),)).fetchone()
+        self.details.setText(" · ".join(v for v in (details or ()) if v))
+        try:
+            with Image.open(item.data(Qt.UserRole)) as im:
+                im.thumbnail((1200,800))
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                import io
+                b = io.BytesIO()
+                im.save(b,"PNG")
+                pix = QPixmap()
+                pix.loadFromData(b.getvalue())
+                self.photo.setPixmap(pix.scaled(self.photo.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        except Exception as e: self.status.setText(str(e))
+
+    def choose(self,c):
+        item = self.list.currentItem()
+        if not item: return
+        path = item.data(Qt.UserRole)
+        with self.db() as db: db.execute("UPDATE photos SET choice=? WHERE path=?",(c,path))
+        self.gallery()
+
+    def export(self):
+        import shutil
+        dest = QFileDialog.getExistingDirectory(self,"Export destination")
+        if not dest: return
+        with self.db() as db:
+            rows = db.execute("SELECT path,month FROM photos WHERE choice=1").fetchall()
+        for path,month in rows:
+            folder = Path(dest)/month
+            folder.mkdir(exist_ok=True)
+            target = folder/Path(path).name
+            i = 1
+            while target.exists():
+                target = folder/f"{Path(path).stem}_{i}{Path(path).suffix}"
+                i += 1
+            shutil.copy2(path,target)
+        self.status.setText(f"Exported {len(rows)} favorites")
+
+    def closeEvent(self,event):
+        if self.proc.state() != QProcess.NotRunning:
+            self.proc.terminate()
+            if not self.proc.waitForFinished(500):
+                self.proc.kill()
+                self.proc.waitForFinished(1000)
+        event.accept()
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    w = Window()
+    w.show()
+    sys.exit(app.exec())
+
+
