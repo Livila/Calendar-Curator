@@ -53,8 +53,11 @@ worker.run(str(Path(sys.argv[1])/'photos'),sys.argv[2],'analyze')
 """
             proc = subprocess.Popen([sys.executable,"-c",child,t,year],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             try:
-                line = proc.stdout.readline()
-                self.assertIn("progress",line)
+                while True:
+                    line = proc.stdout.readline()
+                    self.assertTrue(line, "Worker exited before saving progress")
+                    if '"progress"' in line:
+                        break
             finally:
                 proc.terminate()
                 proc.communicate(timeout=10)
