@@ -102,6 +102,8 @@ class Window(QWidget):
         layout.addWidget(self.count_label)
         self.eta_label = QLabel("Estimated time remaining —")
         layout.addWidget(self.eta_label)
+        self.average_label = QLabel("Average time per image —")
+        layout.addWidget(self.average_label)
         self.status = QLabel("Ready · Local model: qwen3-vl:4b")
         layout.addWidget(self.status)
         self.month = QComboBox()
@@ -210,6 +212,7 @@ class Window(QWidget):
         self.progress.setRange(0,0)
         self.count_label.setText("Counting photos…")
         self.timings.clear()
+        self.average_label.setText("Average time per image —")
         self.pending = None
         self.analyzed = 0
         self.eta_label.setText("Estimated time remaining — calculating")
@@ -246,6 +249,9 @@ class Window(QWidget):
                     self.active_image = None
                     self.last_seconds = event["seconds"]
                     self.timings.append(self.last_seconds)
+                    average = sum(self.timings) / len(self.timings)
+                    self.average_label.setText(
+                        f"Average time per image {average:.1f}s · last {len(self.timings)} analyzed")
                     self.analyzed += 1
                     self.update_eta()
                 elif "error" in event:
