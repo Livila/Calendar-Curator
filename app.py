@@ -66,7 +66,7 @@ class Window(QWidget):
             self.appearance_mode = "System"
         self.project_dir = project_store.active_project(BASE)
         self.configure_project(self.project_dir)
-        icon_root = Path(getattr(sys, "_MEIPASS", BASE))
+        icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         self.setWindowIcon(QIcon(str(icon_root / "assets" / "calendar.png")))
         self.setWindowTitle("Calendar Curator")
         self.resize(1000,700)

@@ -17,7 +17,11 @@ calendar-curator = "calendar_curator:entry"
 calendar-curator-gui = "app:main"
 
 [tool.setuptools]
+packages = ["assets"]
 py-modules = ["app", "calendar_curator", "worker", "project_store", "prompts", "prompt_dialog", "quick_review", "duration_format", "platform_paths", "appearance", "app_version"]
 
 [tool.setuptools.dynamic]
 version = {attr = "app_version.__version__"}
+
+[tool.setuptools.package-data]
+assets = ["*.png", "*.ico", "arrows/*.svg"]
