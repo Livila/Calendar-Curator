@@ -1,210 +1,172 @@
 import argparse
-import base64
-import csv
-import io
 import json
+from contextlib import redirect_stdout
+from collections import deque
 import logging
 from logging.handlers import RotatingFileHandler
-import shutil
-import http.client
 from datetime import datetime
 from pathlib import Path
+import shutil
+import sys
+import time
+from contextlib import closing
 
-from PIL import Image, ImageOps
+import project_store
+import worker
 
-try:
-    import pillow_heif
-    pillow_heif.register_heif_opener()
-except ImportError:
-    pass
+BASE = Path(__file__).resolve().parent
 
+class ProgressWriter:
+    def __init__(self):
+        self.buffer = ""
+        self.timings = deque(maxlen=20)
+        self.done = 0
+        self.errors = 0
 
-def photo_date(path, image):
-    exif = image.getexif()
-    try:
-        nested = exif.get_ifd(34665)
-    except (AttributeError, KeyError, TypeError):
-        nested = {}
-    for value in (nested.get(36867), exif.get(36867), exif.get(306)):
-        if value:
+    def write(self, text):
+        self.buffer += text
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
             try:
-                return datetime.strptime(str(value)[:19], '%Y:%m:%d %H:%M:%S'), 'EXIF'
+                event = json.loads(line)
             except ValueError:
-                pass
-    return datetime.fromtimestamp(path.stat().st_mtime), 'file modified'
+                print(line, file=sys.__stdout__, flush=True)
+                continue
+            if event.get("phase") in ("analyzed", "quick_analyzed"):
+                self.timings.append(event["seconds"])
+                self.done += 1
+            if event.get("phase") == "count":
+                message = (f"Processed {event['processed']}/{event['total']} · "
+                           f"Remaining {event['remaining']} · {event['percent']}%")
+                if self.timings:
+                    average = sum(self.timings)/len(self.timings)
+                    pending = event.get("pending")
+                    left = max(0, pending-self.done) if pending is not None and event.get("pass_type") != "quick" else event["remaining"]
+                    message += f" · Average {average:.2f}s · ETA {average*left:.0f}s"
+                print(message, file=sys.__stdout__, flush=True)
+            elif "error" in event:
+                self.errors += 1
+                print("Error:", event["error"], file=sys.__stdout__, flush=True)
+                logging.warning("Worker reported an error")
+        return len(text)
 
-
-def preview_and_hash(image):
-    image = ImageOps.exif_transpose(image).convert('RGB')
-    small = image.convert('L').resize((9, 8))
-    pixels = list(small.getdata())
-    bits = 0
-    for y in range(8):
-        for x in range(8):
-            bits = (bits << 1) | (pixels[y * 9 + x] > pixels[y * 9 + x + 1])
-    image.thumbnail((1024, 1024))
-    buf = io.BytesIO()
-    image.save(buf, format='JPEG', quality=85)
-    return base64.b64encode(buf.getvalue()).decode(), bits
-
-
-def assess(preview, model):
-    schema = {'type': 'object', 'properties': {
-        'score': {'type': 'integer', 'minimum': 0, 'maximum': 10},
-        'description': {'type': 'string'}, 'reason': {'type': 'string'}},
-        'required': ['score', 'description', 'reason']}
-    prompt = ('Evaluate this photo for a personal family memory calendar. '
-              'Score 0-10 for calendar suitability using visible sharpness, exposure, '
-              'composition and memorable moments. Attractive everyday moments, people, '
-              'places and celebrations can all qualify. Penalize accidental shots, '
-              'screenshots, documents and severe blur. Do not infer identities or '
-              'personal significance. Give a brief description and reason.')
-    body = {'model': model, 'stream': False, 'format': schema,
-            'options': {'temperature': 0}, 'messages': [
-                {'role': 'user', 'content': prompt, 'images': [preview]}]}
-    # Only use models with local metadata on the loopback server.
-    if 'cloud' in model.lower():
-        raise ValueError('Cloud models are disabled')
-    conn = http.client.HTTPConnection('127.0.0.1', 11434, timeout=300)
-    try:
-        conn.request('POST', '/api/show', json.dumps({'model': model}),
-                     {'Content-Type': 'application/json'})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise RuntimeError('Local model not available')
-        info = json.loads(response.read())
-        if info.get('remote_model') or info.get('remote_host') or not info.get('model_info'):
-            raise RuntimeError('Refusing model without local metadata')
-        conn.request('POST', '/api/chat', json.dumps(body),
-                     {'Content-Type': 'application/json'})
-        response = conn.getresponse()
-        raw = response.read()
-        if response.status != 200:
-            raise RuntimeError(f'Ollama returned {response.status}')
-        result = json.loads(raw)
-    finally:
-        conn.close()
-    answer = json.loads(result['message']['content'])
-    score = int(answer['score'])
-    if not 0 <= score <= 10:
-        raise ValueError('Invalid score')
-    return score, answer['description'], answer['reason']
-
-
-def setup_logging():
-    log_dir = Path(__file__).resolve().parent / "logs"
-    log_dir.mkdir(exist_ok=True)
-    logger = logging.getLogger("calendar_curator")
-    logger.setLevel(logging.INFO)
-    if not logger.handlers:
-        handler = RotatingFileHandler(log_dir / "calendar_curator.log",
-                                      maxBytes=2 * 1024 * 1024, backupCount=3,
-                                      encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
-        logger.addHandler(handler)
-    return logger
+    def flush(self):
+        pass
 
 def main():
-    parser = argparse.ArgumentParser(
-        description='Create monthly photo shortlists using local Ollama. Originals stay unchanged.',
-        epilog=r'Example: py calendar_curator.py "D:\Photos" "D:\CalendarSelections" --year 2026 --per-month 3')
-    parser.add_argument('source', type=Path, help='Photo folder to scan, including subfolders.')
-    parser.add_argument('output', nargs='?', type=Path, help='New folder for selected copies and review.csv. Defaults to a timestamped folder in the current directory.')
-    parser.add_argument('--year', type=int, default=datetime.now().year, help='Capture year to include. Defaults to the current year.')
-    parser.add_argument('--per-month', type=int, default=5, help='Maximum number of selected photos per month. Default: 5.')
-    parser.add_argument('--model', nargs='?', const='qwen3-vl:4b', default='qwen3-vl:4b', help='Locally installed Ollama vision model. Default: qwen3-vl:4b.')
+    parser = argparse.ArgumentParser(description="Local Calendar Curator processing and project review.")
+    parser.add_argument("source", nargs="?", type=Path, help="Photo folder. Defaults to the project's saved folder.")
+    parser.add_argument("output", nargs="?", type=Path, help="New export folder. Defaults to a timestamped folder.")
+    parser.add_argument("--project", type=Path, help="Project folder containing project.json. Defaults to the active project.")
+    parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings"],
+                        default="analyze", help="Operation to perform. Analyze resumes cached results.")
+    parser.add_argument("--year", type=int, help="Capture year. Defaults to the saved year or current year.")
+    parser.add_argument("--per-month", type=int, help="Shortlist size per month, default 5.")
+    parser.add_argument("--model", default=None, help="Installed local vision model, default qwen3-vl:4b.")
+    parser.add_argument("--quick-limit", type=int, default=None, help="Deep candidates per month after quick review. Zero analyzes all.")
+    parser.add_argument("--photo", type=Path, help="Photo path for the review action.")
+    parser.add_argument("--choice", choices=["favorite","exclude","clear"], help="Review decision.")
+    parser.add_argument("--yes", action="store_true", help="Confirm clearing AI results for reset.")
     args = parser.parse_args()
-    args.model = (args.model or '').strip() or 'qwen3-vl:4b'
-    source = args.source.resolve()
-    if args.output is None:
-        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        output = Path.cwd() / ("CalendarSelections_" + stamp)
-        suffix = 1
-        while output.exists():
-            output = Path.cwd() / f"CalendarSelections_{stamp}_{suffix}"
-            suffix += 1
-        output = output.resolve()
-    else:
-        output = args.output.resolve()
-    if not source.is_dir() or output == source or source in output.parents:
-        parser.error('Choose an existing source and an output outside it.')
-    if output.exists() or args.per_month < 1:
-        parser.error('Output must be new and per-month must be positive.')
+    if args.per_month is not None and args.per_month < 1 or (args.quick_limit is not None and args.quick_limit < 0):
+        parser.error("Limits must be positive, or zero for unlimited deep analysis.")
+    if args.action == "new":
+        if not args.output: parser.error("new requires an output project folder.")
+        if args.output.exists(): parser.error("Project folder already exists.")
+        print(project_store.initialize(args.output, args.output.name))
+        return
+    folder = project_store.validate(args.project) if args.project else project_store.active_project(BASE)
+    worker.DATA = folder
+    from PySide6.QtCore import QSettings
+    saved = QSettings(str(folder/"settings.ini"), QSettings.IniFormat)
+    settings = {key: saved.value(key) for key in
+                ("folder","year","limit","model","use_quick","quick_limit") if saved.contains(key)}
+    if args.quick_limit is None:
+        enabled = str(settings.get("use_quick", "false")).lower() in ("true", "1")
+        args.quick_limit = int(settings.get("quick_limit", 30)) if enabled else 0
+    year = args.year or int(settings.get("year", datetime.now().year))
+    limit = args.per_month or int(settings.get("limit", 5))
+    model = args.model or settings.get("model") or worker.DEFAULT_MODEL
+    source = args.source or (Path(settings["folder"]) if settings.get("folder") else None)
+    if args.action in ("save-as", "import"):
+        if not args.output: parser.error("save-as requires an output project folder.")
+        print(project_store.copy_project(folder, args.output, args.output.name))
+        return
+    if args.action == "settings":
+        from PySide6.QtCore import QSettings
+        store = QSettings(str(folder/"settings.ini"), QSettings.IniFormat)
+        for key, value in {"year":year, "model":model, "limit":limit,
+                           "use_quick":args.quick_limit > 0,
+                           "quick_limit":args.quick_limit or 30,
+                           "folder":str(source) if source else ""}.items():
+            store.setValue(key,value)
+        store.sync()
+        if store.status() != QSettings.NoError: raise RuntimeError("Could not save settings")
+        return
+    if args.action == "review":
+        if not args.photo or not args.choice: parser.error("review requires --photo and --choice.")
+        with closing(worker.connect()) as db:
+            cursor = db.execute("UPDATE photos SET choice=? WHERE path=?",
+                                ({"favorite":1,"exclude":-1,"clear":0}[args.choice], str(args.photo.resolve())))
+            db.commit()
+            if not cursor.rowcount: parser.error("Photo is not in this project. Scan first.")
+        return
+    if args.action == "reset":
+        if not args.yes: parser.error("Reset clears AI results. Supply --yes to confirm.")
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET score=NULL,description=NULL,reason=NULL,model=NULL")
+            db.commit()
+        print("Analysis reset. Favorites and quick scores preserved.")
+        return
+    if args.action in ("scan","quick","analyze"):
+        if source is None or not source.is_dir(): parser.error("Choose an existing photo folder.")
+        progress = ProgressWriter()
+        with redirect_stdout(progress):
+            worker.run(str(source), year, args.action, model, args.quick_limit)
+        if progress.errors:
+            raise SystemExit(1)
+        return
+    output = args.output or Path.cwd()/datetime.now().strftime("CalendarSelections_%Y-%m-%d_%H-%M-%S")
+    if output.exists(): parser.error("Export folder must be new.")
     output.mkdir(parents=True)
-    print("Output folder:", output, flush=True)
-    rows = []
-    log = logging.getLogger("calendar_curator")
-    log.info("Analysis started year=%s per_month=%s model=%s", args.year, args.per_month, args.model)
-    extensions = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.tif', '.tiff'}
-    for path in sorted(source.rglob('*')):
-        if not path.is_file() or path.suffix.lower() not in extensions:
-            continue
-        try:
-            with Image.open(path) as image:
-                date, date_source = photo_date(path, image)
-                if date.year != args.year:
-                    continue
-                preview, fingerprint = preview_and_hash(image)
-            print('Reviewing', path, flush=True)
-            score, description, reason = assess(preview, args.model)
-            log.info('Photo %d analyzed month=%s score=%d', len(rows)+1, date.strftime('%Y-%m'), score)
-            rows.append(dict(path=str(path), month=date.strftime('%Y-%m'),
-                date=date.isoformat(), date_source=date_source, score=score,
-                description=description, reason=reason, fingerprint=fingerprint,
-                status='not selected', copy=''))
-        except Exception as exc:
-            log.warning('Photo skipped index=%d error_type=%s', len(rows)+1, type(exc).__name__)
-            print('Skipped', path, str(exc), flush=True)
-            rows.append(dict(path=str(path), status='error', reason=str(exc)))
-    chosen = {}
-    for row in sorted((r for r in rows if 'score' in r),
-                      key=lambda r: (-r['score'], r['date'], r['path'])):
-        month = row['month']
-        selected = chosen.setdefault(month, [])
-        if any((row['fingerprint'] ^ other).bit_count() <= 5 for other in selected):
-            row['status'] = 'possible duplicate'
-        elif len(selected) < args.per_month:
-            folder = output / month
-            folder.mkdir(exist_ok=True)
-            original = Path(row['path'])
-            destination = folder / (str(len(selected) + 1).zfill(2) + '_' + original.name)
-            shutil.copy2(original, destination)
-            selected.append(row['fingerprint'])
-            row['status'] = 'selected'
-            row['copy'] = str(destination)
-    fields = ['month', 'date', 'date_source', 'score', 'status', 'description',
-              'reason', 'path', 'copy']
-    with (output / 'review.csv').open('w', encoding='utf-8-sig', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
-        writer.writeheader()
-        writer.writerows(rows)
-    log.info('Review complete processed=%d selected=%d errors=%d', len(rows), sum(r.get('status') == 'selected' for r in rows), sum(r.get('status') == 'error' for r in rows))
-    print('Finished. Review', output / 'review.csv')
+    with closing(worker.connect()) as db:
+        rows = db.execute("SELECT path,month,choice,score,fingerprint FROM photos WHERE month LIKE ? ORDER BY score DESC,path",
+                          (str(year)+"-%",)).fetchall()
+    selected = [r for r in rows if r[2] == 1]
+    if args.action == "export":
+        for month in sorted({r[1] for r in rows}):
+            shortlist = []
+            for row in rows:
+                if row[1] != month or row[2] == -1 or row[3] is None: continue
+                if any(worker.near_duplicate(row[4], other[4]) for other in shortlist): continue
+                shortlist.append(row)
+                if len(shortlist) >= limit: break
+            selected.extend(shortlist)
+    for path, month, *_ in dict.fromkeys(selected):
+        src = Path(path)
+        if not src.is_file(): continue
+        dest = output/month
+        dest.mkdir(exist_ok=True)
+        target = dest/src.name
+        n = 1
+        while target.exists():
+            target = dest/f"{src.stem}_{n}{src.suffix}"
+            n += 1
+        shutil.copy2(src,target)
+    print("Export folder:", output.resolve())
 
-
-if __name__ == '__main__':
-    import time
-
-    started = datetime.now().astimezone()
-    log = setup_logging()
-    log.info("Run started")
-    timer = time.perf_counter()
-    print(f"Start time: {started:%Y-%m-%d %H:%M:%S %Z}", flush=True)
+if __name__ == "__main__":
+    logdir = BASE/"logs"
+    logdir.mkdir(exist_ok=True)
+    handler = RotatingFileHandler(logdir/"calendar_curator.log",maxBytes=2*1024*1024,backupCount=3,encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, handlers=[handler], format="%(asctime)s %(levelname)s %(message)s")
+    start = time.perf_counter()
+    print("Start time:", datetime.now().astimezone().isoformat(timespec="seconds"), flush=True)
+    logging.info("CLI started")
     try:
         main()
-    except KeyboardInterrupt:
-        log.warning("Interrupted by user")
-        raise
-    except Exception as exc:
-        log.error("Run failed error_type=%s", type(exc).__name__)
-        raise
     finally:
-        elapsed = time.perf_counter() - timer
-        hours, remainder = divmod(int(elapsed), 3600)
-        minutes, seconds = divmod(remainder, 60)
-        log.info("Run ended duration_seconds=%.2f", elapsed)
-        print(f"Duration: {hours:02d}:{minutes:02d}:{seconds:02d}", flush=True)
-
-
-
-
+        elapsed = time.perf_counter()-start
+        logging.info("CLI ended duration_seconds=%.2f", elapsed)
+        print(f"Duration: {elapsed:.1f}s", flush=True)
+        handler.close()
