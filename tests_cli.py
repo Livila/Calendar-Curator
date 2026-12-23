@@ -8,7 +8,7 @@ from PIL import Image
 class CLITests(unittest.TestCase):
     def test_project_workflow(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             project=root/"project"
             photos=root/"photos"
             photos.mkdir()

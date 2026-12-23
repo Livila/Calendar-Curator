@@ -8,7 +8,7 @@ import project_store
 class ProjectTests(unittest.TestCase):
     def test_copy_and_active(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             source=project_store.initialize(root/"data","Original")
             with closing(sqlite3.connect(source/"calendar.db")) as db:
                 db.execute("CREATE TABLE example(value TEXT)")

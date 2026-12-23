@@ -9,7 +9,7 @@ import worker
 class PromptTests(unittest.TestCase):
     def test_project_prompt_and_cached_results(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             photos=root/"photos"
             photos.mkdir()
             Image.new("RGB",(80,80),"green").save(photos/"a.jpg")

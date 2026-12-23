@@ -8,7 +8,7 @@ import worker
 class ChoiceTests(unittest.TestCase):
     def test_skip_and_favorites_last(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             photos=root/"photos"
             photos.mkdir()
             for n in range(3):
@@ -21,8 +21,8 @@ class ChoiceTests(unittest.TestCase):
             with patch.object(worker,"DATA",root/"data"), patch.object(worker,"verify_local_model"), patch.object(worker,"local_score",side_effect=score):
                 worker.run(str(photos),year,"quick")
                 db=worker.connect()
-                db.execute("UPDATE photos SET choice=-1 WHERE path=?", (str(photos/"0.jpg"),))
-                db.execute("UPDATE photos SET choice=1 WHERE path=?", (str(photos/"1.jpg"),))
+                self.assertEqual(db.execute("UPDATE photos SET choice=-1 WHERE path=?", (str(photos/"0.jpg"),)).rowcount, 1)
+                self.assertEqual(db.execute("UPDATE photos SET choice=1 WHERE path=?", (str(photos/"1.jpg"),)).rowcount, 1)
                 db.commit()
                 db.close()
                 calls=[]

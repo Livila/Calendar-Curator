@@ -10,7 +10,7 @@ import worker
 class LocalWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.photos = self.root / "photos"
         self.photos.mkdir()
         self.data = patch.object(worker, "DATA", self.root / "data")
