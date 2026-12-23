@@ -20,7 +20,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_model_change_reanalyzes(self):
         with tempfile.TemporaryDirectory() as t:
-            root = Path(t)
+            root = Path(t).resolve()
             photo = root / "photo.jpg"
             Image.new("RGB", (80,80), "green").save(photo)
             year = str(__import__("datetime").datetime.fromtimestamp(photo.stat().st_mtime).year)
@@ -32,7 +32,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_cached_scan_does_not_report_errors(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             photos=root/"photos"
             photos.mkdir()
             Image.new("RGB",(80,80),"green").save(photos/"a.jpg")
@@ -45,7 +45,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_terminated_worker_resumes(self):
         with tempfile.TemporaryDirectory() as t:
-            root = Path(t)
+            root = Path(t).resolve()
             photos = root/"photos"
             photos.mkdir()
             for i in range(2):

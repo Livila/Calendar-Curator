@@ -14,7 +14,7 @@ class QuickTests(unittest.TestCase):
 
     def test_limited_analysis(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
+            root=Path(t).resolve()
             photos=root/"photos"
             photos.mkdir()
             for i in range(3):
