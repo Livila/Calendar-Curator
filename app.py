@@ -11,9 +11,10 @@ import project_store
 from prompt_dialog import PromptDialog
 import subprocess
 from pathlib import Path
+from PySide6.QtCore import QDate
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon
-from PySide6.QtWidgets import QCheckBox, QMenuBar, QInputDialog
+from PySide6.QtWidgets import QDateEdit, QCheckBox, QMenuBar, QInputDialog
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
@@ -133,16 +134,37 @@ class Window(QWidget):
         layout.addWidget(self.average_label)
         self.status = QLabel("Ready · Local model: qwen3-vl:4b")
         layout.addWidget(self.status)
+        period_row = QHBoxLayout()
+        period_row.addWidget(QLabel("Review by"))
+        self.period = QComboBox()
+        self.period.addItems(["Month", "Week", "Custom dates"])
+        period_row.addWidget(self.period)
+        self.start_date = QDateEdit(QDate(self.year.value(),1,1))
+        self.end_date = QDateEdit(QDate(self.year.value(),12,31))
+        self.date_labels = []
+        for label, field in [("From",self.start_date),("To",self.end_date)]:
+            field.setCalendarPopup(True)
+            field.setDisplayFormat("yyyy-MM-dd")
+            caption = QLabel(label)
+            caption.hide()
+            self.date_labels.append(caption)
+            period_row.addWidget(caption)
+            period_row.addWidget(field)
+            field.hide()
+        self.start_date.dateChanged.connect(self.reset_page)
+        self.end_date.dateChanged.connect(self.reset_page)
+        layout.addLayout(period_row)
         self.month = QComboBox()
         self.month.currentIndexChanged.connect(self.reset_page)
         layout.addWidget(self.month)
+        self.period.currentIndexChanged.connect(self.change_period)
         self.page = 0
         self.filter = QComboBox()
         self.filter.addItems(["Shortlist", "All photos", "Favorites", "Excluded", "Dates to review"])
         self.filter.currentIndexChanged.connect(self.reset_page)
         filters = QHBoxLayout()
         filters.addWidget(self.filter)
-        filters.addWidget(QLabel("Shortlist per month"))
+        filters.addWidget(QLabel("Shortlist per period"))
         self.limit = QSpinBox()
         self.limit.setRange(1, 100)
         self.limit.setValue(self.settings.value("limit", 5, type=int))
@@ -538,13 +560,26 @@ class Window(QWidget):
         self.status.setText(message)
         self.stopping = False
         self.reload()
+    def change_period(self, *args):
+        custom = self.period.currentIndex() == 2
+        self.month.setVisible(not custom)
+        self.start_date.setVisible(custom)
+        self.end_date.setVisible(custom)
+        for label in self.date_labels: label.setVisible(custom)
+        self.reload()
+
     def reload(self):
         if not (self.project_dir/"calendar.db").exists():
             self.month.clear()
             self.list.clear()
             return
         with self.db() as db:
-            months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos ORDER BY month")]
+            if self.period.currentIndex() == 1:
+                months = [r[0] for r in db.execute(
+                    "SELECT DISTINCT date(capture_date,'weekday 0','-6 days') AS week "
+                    "FROM photos WHERE capture_date IS NOT NULL ORDER BY week")]
+            else:
+                months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos ORDER BY month")]
         self.month.blockSignals(True)
         self.month.clear()
         self.month.addItems(months)
@@ -563,14 +598,26 @@ class Window(QWidget):
     def gallery(self, *args):
         self.list.clear()
         self.total = 0
-        if not self.month.currentText(): return
+        period = self.period.currentIndex()
+        if period != 2 and not self.month.currentText(): return
         mode = self.filter.currentIndex()
         month = self.month.currentText()
+        if period == 1:
+            predicate, period_args = "date(capture_date,'weekday 0','-6 days')=?", (month,)
+        elif period == 2:
+            start = self.start_date.date().toString("yyyy-MM-dd")
+            end = self.end_date.date().toString("yyyy-MM-dd")
+            if start > end:
+                self.page_label.setText("Start date must be before end date")
+                return
+            predicate, period_args = "capture_date BETWEEN ? AND ?", (start,end)
+        else:
+            predicate, period_args = "month=?", (month,)
         with self.db() as db:
             if mode == 0:
                 candidates = db.execute(
-                    "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE month=? "
-                    "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path", (month,)).fetchall()
+                    "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE " + predicate +
+                    " AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path", period_args).fetchall()
                 selected = []
                 for row in candidates:
                     if any(near_duplicate(row[4], other[4]) for other in selected):
@@ -583,12 +630,12 @@ class Window(QWidget):
             else:
                 condition = {1:"", 2:" AND choice=1", 3:" AND choice=-1",
                              4:" AND date_source='Modified'"}[mode]
-                query = " FROM photos WHERE month=?" + condition
-                self.total = db.execute("SELECT COUNT(*)" + query, (month,)).fetchone()[0]
+                query = " FROM photos WHERE " + predicate + condition
+                self.total = db.execute("SELECT COUNT(*)" + query, period_args).fetchone()[0]
                 self.page = min(self.page, max(0,(self.total-1)//100))
                 rows = db.execute("SELECT path,stamp,score,choice" + query +
                                   " ORDER BY score DESC, path LIMIT 100 OFFSET ?",
-                                  (month,self.page*100)).fetchall()
+                                  period_args+(self.page*100,)).fetchall()
         self.page_label.setText(f"Page {self.page+1} · {self.total} photos" +
                                 (" · Analyze to populate shortlist" if mode == 0 and not self.total else ""))
         for path,signature,score,choice in rows:

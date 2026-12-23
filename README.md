@@ -123,3 +123,14 @@ Install from Python source with `python -m pip install .`. Use a virtual environ
 A tag matching `v*` triggers publication. Check the Actions tab for failures. The release job needs contents-write permission. Verify a downloaded archive against SHA256SUMS.txt using `Get-FileHash -Algorithm SHA256` in PowerShell or `shasum -a 256` on macOS/Linux.
 
 GitHub runners receive tracked source code. Keep personal photos, project databases, prompts containing private information, logs and exports outside the repository. Review .gitignore and staged changes before pushing.
+
+## Weekly and custom-date review
+
+Above Shortlist, choose Month, Week or Custom dates. Weeks start on Monday. Custom dates include both endpoints. These controls filter the review gallery and shortlist; analysis still follows the selected year and its existing settings.
+
+For older projects, run Scan once to populate capture dates. Photos without capture metadata use the file modification date.
+
+The CLI supports equivalent shortlist listing
+
+    py calendar_curator.py --action list --period week --year 2026
+    py calendar_curator.py --action list --period range --start-date 2026-03-01 --end-date 2026-03-31
