@@ -61,12 +61,19 @@ QMenu::item:disabled { color: $disabled; }
 QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 4px; }
 QProgressBar { background: $panel; border: none; border-radius: 3px; }
 QProgressBar::chunk { background: $accent; border-radius: 3px; }
-QScrollBar:vertical { background: $panel; width: 12px; }
-QScrollBar::handle:vertical { background: $border; min-height: 20px; border-radius: 5px; }
+QComboBox::drop-down:pressed, QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+QDateEdit::up-button:pressed, QDateEdit::down-button:pressed { background: $selected; }
+QPushButton:pressed, QToolButton:pressed { background: $selected; color: $selected_text; }
+QScrollArea { border-radius: 0px; }
+QScrollBar:vertical { background: $panel; width: 14px; margin: 0px; border: 1px solid $border; }
+QScrollBar::handle:vertical { background: $muted; min-height: 24px; border-radius: 5px; margin: 2px; }
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: $accent; }
+QScrollBar::handle:vertical:pressed, QScrollBar::handle:horizontal:pressed { background: $accent_hover; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
-QScrollBar:horizontal { background: $panel; height: 12px; }
-QScrollBar::handle:horizontal { background: $border; min-width: 20px; border-radius: 5px; }
+QScrollBar:horizontal { background: $panel; height: 14px; margin: 0px; border: 1px solid $border; }
+QScrollBar::handle:horizontal { background: $muted; min-width: 24px; border-radius: 5px; margin: 2px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 """)
 
 def system_mode(scheme=None):
