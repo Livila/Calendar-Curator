@@ -1,3 +1,4 @@
+from duration_format import format_duration
 import argparse
 import json
 from contextlib import redirect_stdout
@@ -42,7 +43,7 @@ class ProgressWriter:
                     average = sum(self.timings)/len(self.timings)
                     pending = event.get("pending")
                     left = max(0, pending-self.done) if pending is not None and event.get("pass_type") != "quick" else event["remaining"]
-                    message += f" · Average {average:.2f}s · ETA {average*left:.0f}s"
+                    message += f" · Average {format_duration(average)} · ETA {average*left:.0f}s"
                 print(message, file=sys.__stdout__, flush=True)
             elif "error" in event:
                 self.errors += 1

@@ -2,6 +2,7 @@ from collections import deque
 from contextlib import contextmanager
 import json
 import sqlite3
+from duration_format import format_duration
 import os
 import sys
 import worker
@@ -417,7 +418,7 @@ class Window(QWidget):
                     self.analyzed += 1
                     average = sum(self.timings) / len(self.timings)
                     self.average_label.setText(
-                        f"Average time per quick image {average:.3f}s · last {len(self.timings)}")
+                        f"Average time per quick image {format_duration(average)} · last {len(self.timings)}")
                     self.update_eta()
                 elif event.get("phase") == "analyzed":
                     self.clock.stop()
@@ -426,7 +427,7 @@ class Window(QWidget):
                     self.timings.append(self.last_seconds)
                     average = sum(self.timings) / len(self.timings)
                     self.average_label.setText(
-                        f"Average time per image {average:.1f}s · last {len(self.timings)} analyzed")
+                        f"Average time per image {format_duration(average)} · last {len(self.timings)} analyzed")
                     self.analyzed += 1
                     self.update_eta()
                 elif "error" in event:
