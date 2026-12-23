@@ -3,7 +3,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 root = Path(SPECPATH)
 datas, binaries, hidden = collect_all("pillow_heif")
-datas += [(str(root/"assets"/"calendar.png"), "assets")]
+datas += [(str(root/"assets"/"calendar.png"), "assets"), (str(root/"assets"/"arrows"), "assets/arrows")]
 icon = str(root/"assets"/"calendar.ico") if sys.platform == "win32" else None
 common = dict(pathex=[str(root)], binaries=binaries, datas=datas, hiddenimports=hidden)
 a = Analysis([str(root/"app.py")], **common)
