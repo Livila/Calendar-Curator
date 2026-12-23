@@ -102,4 +102,24 @@ Install the Python distribution locally with `python -m pip install .`. Launch `
 
 Build locally with `python build_app.py` after installing requirements.txt and requirements-build.txt. Build on the target operating system. On macOS and Linux packaged projects use the user's application data directory. Windows portable builds use a writable directory beside the executable. CALENDAR_CURATOR_HOME overrides the storage location.
 
-GitHub Actions uses remote runners. Only tracked source and generated test data belong in the repository. The privacy check rejects tracked photo files, databases, logs and certain personal paths. Review your staged files and Git author metadata before pushing. No release publishing workflow is enabled.
+GitHub Actions uses remote runners. Only tracked source and generated test data belong in the repository. The privacy check rejects tracked photo files, databases, logs and certain personal paths. Review your staged files and Git author metadata before pushing. Tagged releases are published by the Release workflow described below.
+
+
+## Download and release
+
+Download the package for your operating system from a GitHub Release. Extract the entire archive and keep the GUI, CLI, worker and bundled libraries together. Start CalendarCurator on Windows or Linux, or Calendar Curator.app on macOS. The bundled calendar-curator command provides the CLI.
+
+macOS builds are not notarized. Review the source and your organization's security guidance before allowing an unsigned application. Linux packages depend on compatible system libraries.
+
+Install from Python source with `python -m pip install .`. Use a virtual environment to keep dependencies isolated.
+
+### Publishing a release
+
+1. Review tracked files and Git author metadata. Run the tests and privacy check locally.
+2. Push the desired commit to GitHub.
+3. Create and push a version tag such as `v0.1.0`.
+4. The Release workflow builds and tests the native packages, then publishes them with generated release notes and SHA256SUMS.txt.
+
+A tag matching `v*` triggers publication. Check the Actions tab for failures. The release job needs contents-write permission. Verify a downloaded archive against SHA256SUMS.txt using `Get-FileHash -Algorithm SHA256` in PowerShell or `shasum -a 256` on macOS/Linux.
+
+GitHub runners receive tracked source code. Keep personal photos, project databases, prompts containing private information, logs and exports outside the repository. Review .gitignore and staged changes before pushing.
