@@ -59,12 +59,15 @@ def main():
     parser.add_argument("source", nargs="?", type=Path, help="Photo folder. Defaults to the project's saved folder.")
     parser.add_argument("output", nargs="?", type=Path, help="New export folder. Defaults to a timestamped folder.")
     parser.add_argument("--project", type=Path, help="Project folder containing project.json. Defaults to the active project.")
-    parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings"],
+    parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings","prompt","test-prompt","compare"],
                         default="analyze", help="Operation to perform. Analyze resumes cached results.")
     parser.add_argument("--year", type=int, help="Capture year. Defaults to the saved year or current year.")
     parser.add_argument("--per-month", type=int, help="Shortlist size per month, default 5.")
     parser.add_argument("--model", default=None, help="Installed local vision model, default qwen3-vl:4b.")
     parser.add_argument("--quick-limit", type=int, default=None, help="Deep candidates per month after quick review. Zero analyzes all.")
+    parser.add_argument("--prompt-file", type=Path, help="Local text file containing prompt instructions.")
+    parser.add_argument("--reanalyze", action="store_true", help="Clear AI scores when saving a prompt.")
+    parser.add_argument("--photos", nargs="+", type=Path, help="Two to five local photos for comparison.")
     parser.add_argument("--photo", type=Path, help="Photo path for the review action.")
     parser.add_argument("--choice", choices=["favorite","exclude","clear"], help="Review decision.")
     parser.add_argument("--yes", action="store_true", help="Confirm clearing AI results for reset.")
@@ -92,6 +95,26 @@ def main():
     if args.action in ("save-as", "import"):
         if not args.output: parser.error("save-as requires an output project folder.")
         print(project_store.copy_project(folder, args.output, args.output.name))
+        return
+    if args.action in ("prompt","test-prompt","compare"):
+        import prompts
+        if args.action == "prompt":
+            if not args.prompt_file: parser.error("prompt requires --prompt-file.")
+            text = args.prompt_file.read_text(encoding="utf-8-sig").strip()
+            if not text: parser.error("Prompt cannot be empty.")
+            if args.reanalyze:
+                if not args.yes: parser.error("--reanalyze requires --yes.")
+                with closing(worker.connect()) as db:
+                    db.execute("UPDATE photos SET score=NULL,description=NULL,reason=NULL,model=NULL")
+                    db.commit()
+            prompts.save(folder,text)
+        elif args.action == "test-prompt":
+            if not args.photo: parser.error("test-prompt requires --photo.")
+            text = args.prompt_file.read_text(encoding="utf-8-sig") if args.prompt_file else prompts.read(folder)
+            print(worker.test_prompt(args.photo,model,text))
+        else:
+            if not args.photos: parser.error("compare requires --photos.")
+            print(worker.compare_month(args.photos,model))
         return
     if args.action == "settings":
         from PySide6.QtCore import QSettings

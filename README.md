@@ -76,3 +76,18 @@ The CLI shares the desktop project database, settings, quick review, analysis or
     py calendar_curator.py --project "C:\Projects\Family" --action review --photo "C:\Photos\photo.heic" --choice favorite
 
 Actions include scan, quick, analyze, export, favorites, review, settings, reset, new, save-as and import. Reset requires --yes. Use --action settings to save supplied settings to the project. Omit --quick-limit to use the saved setting, or pass 0 for unlimited analysis.
+
+## Analysis prompts
+
+Open Settings > Analysis prompt to choose a preset, edit instructions, reset to the default or test one local photo. Saving can preserve existing scores for new-only analysis or clear scores for reanalysis. The model response schema remains fixed. Results retain the model and prompt fingerprint used to produce them.
+
+Select 2–5 photos from the same month and use Settings > Compare selected photos to get a local ranking and explanation. Comparison does not change stored scores.
+
+CLI equivalents include
+
+    py calendar_curator.py --action prompt --prompt-file "instructions.txt"
+    py calendar_curator.py --action prompt --prompt-file "instructions.txt" --reanalyze --yes
+    py calendar_curator.py --action test-prompt --photo "C:\Photos\sample.heic"
+    py calendar_curator.py --action compare --photos "C:\Photos\a.jpg" "C:\Photos\b.jpg"
+
+Use --project to target a specific project. Model calls use the trusted local Ollama server. Testing requires that the local vision model is installed. Comparing images can take longer and consumes more memory than scoring one image.
