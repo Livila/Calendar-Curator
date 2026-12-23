@@ -46,12 +46,14 @@ See the [full setup guide](docs/installation/README.md) for prerequisites, cloud
 
 ## Using Calendar Curator
 
-1. Choose a photo folder and year.
-2. Select **Scan**, then optionally **Quick review**.
-3. Select **Analyze / Resume** to score photos with Ollama.
-4. Browse the shortlist, mark favorites or exclusions, and export your selections.
+1. Choose a photo folder and year, then select **Scan folder**.
+2. Optionally select **Quick review**. Open **Analysis options** to choose a local model or limit deep analysis to the highest-ranked candidates per month.
+3. Select **Analyze / Resume** to score photos with Ollama. Use **Stop** to interrupt processing and keep completed results.
+4. In **Photo review**, choose a month, week, or custom date range. Switch between the shortlist, all photos, favorites, exclusions, and dates to review.
+5. Select a thumbnail to preview it. Use **Previous** and **Next** to browse, or mark photos with **Favorite** and **Exclude**. With the gallery focused, press **F** or **E** to mark the current photo.
+6. Use **Export** to copy favorites or the shortlist and favorites into date folders.
 
-Original photos remain in place. Projects save results and settings locally. Use **Project** to switch projects and **Help** for the in-app guide.
+Original photos remain in place. Projects save results and settings locally. Use **Project** to switch projects, **Settings** to edit the analysis prompt, **Review** to compare selected photos, and **Help** for the in-app guide.
 
 ### Command line
 
