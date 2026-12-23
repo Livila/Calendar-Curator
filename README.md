@@ -53,6 +53,8 @@ See the [full setup guide](docs/installation/README.md) for prerequisites, cloud
 5. Select a thumbnail to preview it. Use **Previous** and **Next** to browse, or mark photos with **Favorite** and **Exclude**. With the gallery focused, press **F** or **E** to mark the current photo.
 6. Use **Export** to copy favorites or the shortlist and favorites into date folders.
 
+Choose **Settings → Appearance → System, Light, or Dark** to change the desktop colors. System follows the operating system by default. The choice is saved locally across projects.
+
 Original photos remain in place. Projects save results and settings locally. Use **Project** to switch projects, **Settings** to edit the analysis prompt, **Review** to compare selected photos, and **Help** for the in-app guide.
 
 ### Command line

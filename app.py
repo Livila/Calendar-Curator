@@ -8,12 +8,13 @@ import os
 import sys
 import worker
 import project_store
+import appearance
 from prompt_dialog import PromptDialog
 import subprocess
 from pathlib import Path
-from PySide6.QtCore import QDate, QSize
+from PySide6.QtCore import QDate, QSize, QEvent
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
-from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence
+from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence, QActionGroup
 from PySide6.QtWidgets import (QSizePolicy, QDateEdit, QCheckBox, QMenuBar, QInputDialog, QSplitter, QToolButton, QStackedWidget, QScrollArea, QFrame, QGridLayout)
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
@@ -57,6 +58,11 @@ class PhotoPreview(QLabel):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
+        self.setObjectName("mainWindow")
+        self.appearance_settings = QSettings(str(Path(BASE) / "data" / "appearance.ini"), QSettings.IniFormat)
+        self.appearance_mode = self.appearance_settings.value("mode", "System", type=str)
+        if self.appearance_mode not in appearance.MODES:
+            self.appearance_mode = "System"
         self.project_dir = project_store.active_project(BASE)
         self.configure_project(self.project_dir)
         icon_root = Path(getattr(sys, "_MEIPASS", BASE))
@@ -94,6 +100,15 @@ class Window(QWidget):
         project.addSeparator()
         project.addAction("Exit").triggered.connect(self.close)
         settings_menu = self.menu.addMenu("Settings")
+        appearance_menu = settings_menu.addMenu("Appearance")
+        self.appearance_group = QActionGroup(self)
+        self.appearance_group.setExclusive(True)
+        for mode in appearance.MODES:
+            action = appearance_menu.addAction(mode)
+            action.setCheckable(True)
+            action.setChecked(mode == self.appearance_mode)
+            self.appearance_group.addAction(action)
+            action.triggered.connect(lambda checked=False, m=mode: self.set_appearance(m))
         settings_menu.addAction("Analysis prompt").triggered.connect(self.edit_prompt)
         review_menu = self.menu.addMenu("Review")
         review_menu.addAction("Compare selected photos").triggered.connect(self.compare_selected)
@@ -347,6 +362,9 @@ class Window(QWidget):
         splitter.setSizes([620, 400])
         layout.addWidget(splitter, 1)
         self.apply_theme()
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self.system_appearance_changed)
         self.update_gallery_state()
         if (self.project_dir / 'calendar.db').exists():
             initialize_database().close()
@@ -368,31 +386,33 @@ class Window(QWidget):
             self.subtitle.setVisible(not compact)
             self.review_heading.setVisible(not compact)
 
-    def apply_theme(self):
-        self.setStyleSheet("""
-            QWidget { color: #233346; font-size: 13px; }
-            QWidget#heading { font-size: 25px; font-weight: 700; color: #17364b; }
-            QWidget#section { font-size: 18px; font-weight: 600; }
-            QWidget#muted { color: #526579; }
-            QFrame#panel { background: #edf3f6; border: 1px solid #d5e0e6; border-radius: 9px; }
-            QPushButton, QToolButton, QComboBox, QSpinBox, QDateEdit, QLineEdit {
-                background: #ffffff; border: 1px solid #b8c6d0; border-radius: 5px;
-                padding: 5px 8px; min-height: 20px;
-            }
-            QPushButton:hover, QToolButton:hover { background: #e1edf2; }
-            QPushButton#primary { background: #176779; color: white; border-color: #176779; font-weight: 600; }
-            QPushButton#primary:hover { background: #125565; }
-            QPushButton:disabled { color: #83909b; background: #e8edf0; }
-            QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus {
-                border: 2px solid #20788c;
-            }
-            QListWidget, QScrollArea { background: #ffffff; border: 1px solid #d2dce2; border-radius: 6px; }
-            QListWidget::item { padding: 5px; border-radius: 4px; }
-            QListWidget::item:selected { background: #cce5eb; color: #17364b; }
-            QLabel#preview { background: #e7edf1; border: 1px solid #d2dce2; border-radius: 7px; color: #526579; }
-            QProgressBar { background: #dce5ea; border: none; border-radius: 3px; }
-            QProgressBar::chunk { background: #20788c; border-radius: 3px; }
-        """)
+    def apply_theme(self, scheme=None):
+        self.effective_appearance = (appearance.system_mode(scheme) if self.appearance_mode == "System"
+                                     else self.appearance_mode)
+        QApplication.instance().setStyleSheet(appearance.stylesheet(self.effective_appearance))
+
+    def set_appearance(self, mode):
+        if mode not in appearance.MODES:
+            return
+        self.appearance_mode = mode
+        for action in self.appearance_group.actions():
+            if action.text() == mode:
+                action.setChecked(True)
+        self.appearance_settings.setValue("mode", mode)
+        self.appearance_settings.sync()
+        self.apply_theme()
+
+    def system_appearance_changed(self, scheme):
+        if self.appearance_mode == "System":
+            self.apply_theme(scheme)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (event.type() == QEvent.ApplicationPaletteChange
+                and getattr(self, "appearance_mode", None) == "System"
+                and hasattr(self, "effective_appearance")
+                and appearance.system_mode() != self.effective_appearance):
+            self.apply_theme()
 
     def toggle_options(self, expanded):
         self.options_panel.setVisible(expanded)

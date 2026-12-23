@@ -90,3 +90,38 @@ with tempfile.TemporaryDirectory() as t:
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
         subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)
+
+    def test_appearance_modes_offscreen(self):
+        code = """import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+import app, appearance
+with tempfile.TemporaryDirectory() as t:
+    with patch.object(app, 'BASE', Path(t)):
+        q = QApplication([])
+        w = app.Window()
+        assert w.appearance_mode == 'System'
+        w.system_appearance_changed(Qt.ColorScheme.Dark)
+        assert w.effective_appearance == 'Dark'
+        w.system_appearance_changed(Qt.ColorScheme.Light)
+        assert w.effective_appearance == 'Light'
+        w.set_appearance('Dark')
+        assert w.effective_appearance == 'Dark'
+        assert appearance.COLORS['Dark']['text'] in q.styleSheet()
+        assert [a.text() for a in w.appearance_group.actions() if a.isChecked()] == ['Dark']
+        w.system_appearance_changed(Qt.ColorScheme.Light)
+        assert w.effective_appearance == 'Dark'
+        w.close()
+        w2 = app.Window()
+        assert w2.appearance_mode == 'Dark'
+        w2.set_appearance('Light')
+        assert appearance.COLORS['Light']['text'] in q.styleSheet()
+        w2.set_appearance('System')
+        assert w2.effective_appearance == appearance.system_mode()
+        w2.close()
+"""
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)
