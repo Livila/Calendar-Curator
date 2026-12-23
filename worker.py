@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 import time
+from quick_review import quality_score
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageOps
@@ -21,9 +22,9 @@ def connect():
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, stamp TEXT, month TEXT, date_source TEXT, score INTEGER, description TEXT, reason TEXT, choice INTEGER DEFAULT 0)")
     columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
-    for name in ("fingerprint", "model"):
+    for name in ("fingerprint", "model", "quick_score"):
         if name not in columns:
-            db.execute(f"ALTER TABLE photos ADD COLUMN {name} TEXT")
+            db.execute(f"ALTER TABLE photos ADD COLUMN {name} " + ("REAL" if name == "quick_score" else "TEXT"))
     db.commit()
     return db
 
@@ -108,7 +109,35 @@ def image_date(image, path):
             pass
     return datetime.fromtimestamp(path.stat().st_mtime), "Modified"
 
-def run(folder, year, mode, model=DEFAULT_MODEL):
+def quick_review(folder, year, model=DEFAULT_MODEL):
+    # Scan first so dates, thumbnails and file signatures are available.
+    run(folder, year, "scan", model)
+    root = Path(folder).resolve()
+    db = connect()
+    rows = db.execute("SELECT path,stamp FROM photos WHERE month LIKE ? AND quick_score IS NULL",
+                      (str(year) + "-%",)).fetchall()
+    rows = [(Path(p), sig) for p, sig in rows if Path(p).is_relative_to(root) and Path(p).is_file()
+            and stamp(Path(p)) == sig]
+    emit(phase="count", processed=0, failed=0, total=len(rows), remaining=len(rows), percent=0)
+    failed = 0
+    for i, (path, sig) in enumerate(rows, 1):
+        try:
+            with Image.open(path) as image:
+                score = quality_score(image)
+            db.execute("UPDATE photos SET quick_score=? WHERE path=? AND stamp=?", (score,str(path),sig))
+            db.commit()
+        except Exception as exc:
+            failed += 1
+            emit(error=f"Quick review failed: {path.name}: {exc}")
+        emit(phase="count", processed=i-failed, failed=failed, total=len(rows),
+             remaining=len(rows)-i, percent=round(100*i/len(rows)))
+    db.close()
+    emit(phase="quick_finished")
+
+def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
+    if mode == "quick":
+        return quick_review(folder, year, model)
+    quick_limit = int(quick_limit)
     if mode == "analyze":
         try:
             verify_local_model(model)
@@ -142,6 +171,22 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                     pending += 1
         except (OSError, ValueError, TypeError):
             continue
+    if mode == "analyze" and quick_limit > 0:
+        ranked = {}
+        for path in paths:
+            row = db.execute("SELECT month,stamp,quick_score FROM photos WHERE path=?", (str(path),)).fetchone()
+            if not row or row[1] != stamp(path) or row[2] is None:
+                emit(error="Run Quick review first for all photos before limiting deep analysis.")
+                db.close()
+                return
+            ranked.setdefault(row[0], []).append((row[2], str(path), path))
+        paths = [entry[2] for month in sorted(ranked)
+                 for entry in sorted(ranked[month], key=lambda x: (-x[0], x[1]))[:quick_limit]]
+        pending = 0
+        for path in paths:
+            row = db.execute("SELECT score,model FROM photos WHERE path=?", (str(path),)).fetchone()
+            if not row or row[0] is None or row[1] != model:
+                pending += 1
     total = len(paths)
     emit(phase="count", processed=0, total=total, remaining=total, percent=0,
          pending=pending if mode == "analyze" else None)
@@ -171,7 +216,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                 if old and old[0] == sig and (mode == "scan" or (old[1] is not None and old[2] == model)):
                     continue
                 if not old or old[0] != sig:
-                    db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, choice=0", (key,sig,month,origin))
+                    db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, quick_score=NULL, choice=0", (key,sig,month,origin))
                     db.commit()
                 current_hash = db.execute("SELECT fingerprint FROM photos WHERE path=?", (key,)).fetchone()[0]
                 if not current_hash:
@@ -230,7 +275,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--models"]:
         list_models()
     else:
-        run(*sys.argv[1:5])
+        run(*sys.argv[1:6])
 
 
 
