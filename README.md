@@ -50,3 +50,17 @@ Launch dist\CalendarCurator\CalendarCurator.exe. Keep the entire folder together
 Click Quick review to score technical image quality locally using brightness, contrast and edge detail. It does not call Ollama. Enable Limit deep analysis to quick-review candidates and choose a candidate count per month (default 30). Then click Analyze / Resume. Only the highest quick-score candidates per month receive the deeper model analysis.
 
 Quick scores cannot judge personal meaning or reliably recognize good composition. Disable the limit to analyze everything, or increase the candidate count if you want broader coverage. Originals remain untouched.
+
+## Project management
+
+Use the Project menu to create, open, save or import local projects. Each project stores its settings, SQLite results and thumbnails in its own folder. Original photos stay where they are and are referenced by their paths.
+
+Changes to settings and review decisions are saved automatically. Save Project saves the current settings immediately. Save Project As copies the project data into a new folder. Import Project copies an existing project into a new folder. Open Project uses an existing folder directly.
+
+Reset Analysis asks for confirmation and clears AI scores, descriptions and model information in the active project. Favorites, exclusions, quick scores and original photos are preserved. Stop any running analysis before switching or resetting.
+
+The existing data folder becomes the default project. If a referenced photo folder has moved, restore its original path before resuming analysis.
+
+Run the project storage test with
+
+    py -m unittest -v tests_projects
