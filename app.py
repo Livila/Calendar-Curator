@@ -82,6 +82,8 @@ class Window(QWidget):
         self.progress = QProgressBar()
         self.progress.setRange(0,100)
         layout.addWidget(self.progress)
+        self.count_label = QLabel("Processed 0 · Remaining — · 0%")
+        layout.addWidget(self.count_label)
         self.status = QLabel("Ready · Local model: qwen3-vl:4b")
         layout.addWidget(self.status)
         self.month = QComboBox()
@@ -187,6 +189,7 @@ class Window(QWidget):
         self.last_error = ""
         self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText()]))
         self.progress.setRange(0,0)
+        self.count_label.setText("Counting photos…")
         self.status.setText("Working…")
         for b in self.buttons: b.setEnabled(False)
 
@@ -196,7 +199,16 @@ class Window(QWidget):
             line,self.buf = self.buf.split("\n",1)
             try:
                 event = json.loads(line)
-                if event.get("phase") == "analyzing":
+                if event.get("phase") == "counting":
+                    self.count_label.setText("Counting photos…")
+                elif event.get("phase") == "count":
+                    self.progress.setRange(0,100)
+                    self.progress.setValue(event["percent"])
+                    self.count_label.setText(
+                        f"Processed {event['processed']} / {event['total']} · "
+                        f"Remaining {event['remaining']} · {event['percent']}%" +
+                        (f" · Failed {event['failed']}" if event.get("failed") else ""))
+                elif event.get("phase") == "analyzing":
                     import time
                     self.active_image = (event["file"], time.monotonic())
                     self.clock.start()
@@ -237,7 +249,8 @@ class Window(QWidget):
         self.clock.stop()
         self.active_image = None
         self.progress.setRange(0,100)
-        self.progress.setValue(0 if self.stopping or not args or args[0] != 0 else 100)
+        if self.stopping or not args or args[0] != 0:
+            self.status.setText("Stopped")
         for b in self.buttons: b.setEnabled(True)
         message = "Stopped. Completed results saved." if self.stopping else "Worker finished."
         if self.last_error: message += " Last error: " + self.last_error
