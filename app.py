@@ -169,8 +169,12 @@ class Window(QWidget):
         row.addWidget(help_button)
         export = QPushButton("Export favorites")
         export.setToolTip("Copy your favorite original photos into monthly folders.")
-        export.clicked.connect(self.export)
+        export.clicked.connect(lambda: self.export(False))
         row.addWidget(export)
+        combined = QPushButton("Export shortlist + favorites")
+        combined.setToolTip("Copy current monthly shortlists and all favorites, including unscored favorites.")
+        combined.clicked.connect(lambda: self.export(True))
+        row.addWidget(combined)
         close = QPushButton("Exit")
         close.clicked.connect(self.close)
         row.addWidget(close)
@@ -437,13 +441,29 @@ class Window(QWidget):
         with self.db() as db: db.execute("UPDATE photos SET choice=? WHERE path=?",(c,path))
         self.gallery()
 
-    def export(self):
+    def export(self, include_shortlist=False):
         import shutil
         dest = QFileDialog.getExistingDirectory(self,"Export destination")
         if not dest: return
         with self.db() as db:
             rows = db.execute("SELECT path,month FROM photos WHERE choice=1").fetchall()
+            if include_shortlist:
+                months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos")]
+                for month in months:
+                    candidates = db.execute(
+                        "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE month=? "
+                        "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC,path", (month,)).fetchall()
+                    selected = []
+                    for item in candidates:
+                        from worker import near_duplicate
+                        if any(near_duplicate(item[4], other[4]) for other in selected): continue
+                        selected.append(item)
+                        if len(selected) >= self.limit.value(): break
+                    rows.extend((item[0],month) for item in selected)
+        rows = list(dict.fromkeys(rows))
         for path,month in rows:
+            if not Path(path).is_file():
+                continue
             folder = Path(dest)/month
             folder.mkdir(exist_ok=True)
             target = folder/Path(path).name
