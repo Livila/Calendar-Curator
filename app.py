@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import sqlite3
 from duration_format import format_duration
+from platform_paths import data_base
 import os
 import sys
 import worker
@@ -18,13 +19,13 @@ import pillow_heif
 from PIL import Image, ImageOps
 from worker import thumbnail_path, near_duplicate, DEFAULT_MODEL, connect as initialize_database
 pillow_heif.register_heif_opener()
-BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+BASE = data_base(__file__)
 
 def worker_command(arguments):
     if getattr(sys, "frozen", False):
         name = "calendar-worker.exe" if sys.platform == "win32" else "calendar-worker"
         return str(BASE / name), list(arguments)
-    return sys.executable, [str(BASE / "worker.py"), *arguments]
+    return sys.executable, ["-m", "worker", *arguments]
 
 class Window(QWidget):
     def __init__(self):
@@ -671,10 +672,13 @@ class Window(QWidget):
                 self.proc.waitForFinished(1000)
         event.accept()
 
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
     w = Window()
     w.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+if __name__ == "__main__":
+    sys.exit(main())
 
 

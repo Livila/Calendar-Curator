@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+authors = [{name = "Livila (Jonathan)"}]
+name = "calendar-curator"
+version = "0.1.0"
+description = "Local photo calendar selection with Ollama"
+requires-python = ">=3.10"
+dependencies = ["PySide6", "Pillow", "pillow-heif"]
+
+[project.scripts]
+calendar-curator = "calendar_curator:entry"
+
+[project.gui-scripts]
+calendar-curator-gui = "app:main"
+
+[tool.setuptools]
+py-modules = ["app", "calendar_curator", "worker", "project_store", "prompts", "prompt_dialog", "quick_review", "duration_format", "platform_paths"]
