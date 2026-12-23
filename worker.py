@@ -95,6 +95,19 @@ def local_score(image, model=DEFAULT_MODEL):
     finally:
         conn.close()
 
+def image_date(image, path):
+    exif = image.getexif()
+    try:
+        nested = exif.get_ifd(34665) or {}
+    except (AttributeError, KeyError, TypeError):
+        nested = {}
+    for value in (nested.get(36867), exif.get(36867), exif.get(306)):
+        try:
+            return datetime.strptime(str(value)[:19], "%Y:%m:%d %H:%M:%S"), "EXIF"
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime), "Modified"
+
 def run(folder, year, mode, model=DEFAULT_MODEL):
     if mode == "analyze":
         try:
@@ -104,11 +117,30 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
             return
     db = connect()
     root = Path(folder).resolve()
+    extensions = {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}
+    paths = []
+    emit(phase="counting")
     for path in root.rglob("*"):
+        if path.suffix.lower() not in extensions or not path.is_file():
+            continue
         if path.resolve().is_relative_to(DATA.resolve()):
             continue
-        if not path.is_file() or path.suffix.lower() not in {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}:
+        try:
+            cached = db.execute("SELECT stamp,month FROM photos WHERE path=?", (str(path),)).fetchone()
+            if cached and cached[0] == stamp(path):
+                photo_year = int(cached[1][:4])
+            else:
+                with Image.open(path) as image:
+                    photo_year = image_date(image, path)[0].year
+            if photo_year == int(year):
+                paths.append(path)
+        except (OSError, ValueError, TypeError):
             continue
+    total = len(paths)
+    emit(phase="count", processed=0, total=total, remaining=total, percent=0)
+    processed = failed = 0
+    for index, path in enumerate(paths, 1):
+        failure = False
         try:
             key, sig = str(path), stamp(path)
             old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
@@ -117,20 +149,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                 if mode == "scan" or (old[1] is not None and old[2] == model):
                     continue
             with Image.open(path) as im:
-                exif = im.getexif()
-                try:
-                    nested = exif.get_ifd(34665)
-                except (AttributeError, KeyError, TypeError):
-                    nested = {}
-                date = None
-                for value in (nested.get(36867), exif.get(36867), exif.get(306)):
-                    try:
-                        date = datetime.strptime(str(value)[:19], "%Y:%m:%d %H:%M:%S")
-                        break
-                    except ValueError:
-                        pass
-                origin = "EXIF" if date else "Modified"
-                date = date or datetime.fromtimestamp(path.stat().st_mtime)
+                date, origin = image_date(im, path)
                 if date.year != int(year):
                     continue
                 month = date.strftime("%Y-%m")
@@ -162,17 +181,27 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                     emit(phase="analyzed", seconds=round(time.monotonic()-started, 1))
             print(json.dumps({"progress":str(path)}), flush=True)
         except TimeoutError:
+            failure = True
             emit(error=f"Local Ollama request timed out after {INFERENCE_TIMEOUT}s. Analysis stopped; completed results are saved. Check Ollama and resume.")
             db.close()
             return
         except ConnectionError as e:
+            failure = True
             emit(error="Local Ollama connection failed. Analysis stopped; check Ollama and resume. " + str(e))
             db.close()
             return
         except (OSError, RuntimeError) as e:
+            failure = True
             print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
         except Exception as e:
+            failure = True
             print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
+        finally:
+            if failure: failed += 1
+            else: processed += 1
+            handled = processed + failed
+            emit(phase="count", processed=processed, failed=failed, total=total,
+                 remaining=total-handled, percent=round(100*handled/total) if total else 0)
     db.close()
 
 def list_models():
