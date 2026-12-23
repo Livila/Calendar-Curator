@@ -1,4 +1,5 @@
 from duration_format import format_duration
+from platform_paths import data_base
 import argparse
 import json
 from contextlib import redirect_stdout
@@ -15,7 +16,7 @@ from contextlib import closing
 import project_store
 import worker
 
-BASE = Path(__file__).resolve().parent
+BASE = data_base(__file__)
 
 class ProgressWriter:
     def __init__(self):
@@ -179,7 +180,7 @@ def main():
         shutil.copy2(src,target)
     print("Export folder:", output.resolve())
 
-if __name__ == "__main__":
+def entry():
     logdir = BASE/"logs"
     logdir.mkdir(exist_ok=True)
     handler = RotatingFileHandler(logdir/"calendar_curator.log",maxBytes=2*1024*1024,backupCount=3,encoding="utf-8")
@@ -194,3 +195,6 @@ if __name__ == "__main__":
         logging.info("CLI ended duration_seconds=%.2f", elapsed)
         print(f"Duration: {elapsed:.1f}s", flush=True)
         handler.close()
+
+if __name__ == "__main__":
+    entry()
