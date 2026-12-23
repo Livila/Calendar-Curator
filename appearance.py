@@ -29,6 +29,8 @@ QPushButton, QToolButton, QComboBox, QSpinBox, QDateEdit, QLineEdit, QTextEdit, 
     background: $surface; color: $text; border: 1px solid $border; border-radius: 5px;
     padding: 5px 8px; min-height: 20px;
 }
+QComboBox { padding-right: 28px; }
+QComboBox QAbstractItemView::item { padding: 5px 10px; }
 QPushButton:hover, QToolButton:hover, QComboBox:hover { background: $hover; }
 QPushButton#primary { background: $accent; color: $accent_text; border-color: $accent; font-weight: 600; }
 QPushButton#primary:hover { background: $accent_hover; }
@@ -46,6 +48,7 @@ QAbstractItemView::item:selected { background: $selected; color: $selected_text;
 QLabel#preview { background: $preview; border: 1px solid $border; border-radius: 7px; color: $muted; }
 QMenuBar, QMenu { background: $window; color: $text; }
 QMenu { border: 1px solid $border; }
+QMenu::item { padding: 6px 24px 6px 14px; }
 QMenu::item:selected, QMenuBar::item:selected { background: $selected; color: $selected_text; }
 QMenu::item:disabled { color: $disabled; }
 QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 4px; }
