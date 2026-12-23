@@ -52,6 +52,7 @@ class Window(QWidget):
         self.folder.setText(self.settings.value("folder", "", type=str))
         row.addWidget(self.folder)
         browse = QPushButton("Browse")
+        browse.setToolTip("Choose the local folder containing your photos, including subfolders.")
         browse.clicked.connect(self.browse)
         row.addWidget(browse)
         layout.addLayout(row)
@@ -64,15 +65,22 @@ class Window(QWidget):
         self.buttons = []
         for label, mode in [("Scan","scan"),("Quick review","quick"),("Analyze / Resume","analyze")]:
             b = QPushButton(label)
+            b.setToolTip({
+                "scan": "Find photos for the selected year and create local thumbnails.",
+                "quick": "Rank photos locally by brightness, contrast and edge detail. No Ollama request.",
+                "analyze": "Ask local Ollama to score photos. Previously completed results are reused."
+            }[mode])
             b.clicked.connect(lambda checked=False,m=mode: self.start(m))
             row.addWidget(b)
             self.buttons.append(b)
         stop = QPushButton("Stop")
+        stop.setToolTip("Stop the worker. Completed results are saved for resuming.")
         stop.clicked.connect(self.stop)
         row.addWidget(stop)
         layout.addLayout(row)
         quickrow = QHBoxLayout()
         self.use_quick = QCheckBox("Limit deep analysis to quick-review candidates")
+        self.use_quick.setToolTip("Run Quick review first. Only the highest quick-score candidates receive deep analysis.")
         self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
         quickrow.addWidget(self.use_quick)
         self.quick_limit = QSpinBox()
@@ -92,6 +100,7 @@ class Window(QWidget):
             self.model.setCurrentText(saved_model)
         modelrow.addWidget(self.model)
         refresh = QPushButton("Check local models")
+        refresh.setToolTip("Check the local Ollama server and list installed models.")
         refresh.clicked.connect(self.check_models)
         modelrow.addWidget(refresh)
         layout.addLayout(modelrow)
@@ -149,9 +158,17 @@ class Window(QWidget):
         row = QHBoxLayout()
         for label, choice in [("Favorite",1),("Exclude",-1),("Clear choice",0)]:
             b = QPushButton(label)
+            b.setToolTip({"Favorite": "Mark this photo for export.",
+                          "Exclude": "Hide this photo from the shortlist.",
+                          "Clear choice": "Remove the favorite or exclusion mark."}[label])
             b.clicked.connect(lambda checked=False,c=choice: self.choose(c))
             row.addWidget(b)
+        help_button = QPushButton("Help")
+        help_button.setToolTip("Open the step-by-step guide.")
+        help_button.clicked.connect(self.show_help)
+        row.addWidget(help_button)
         export = QPushButton("Export favorites")
+        export.setToolTip("Copy your favorite original photos into monthly folders.")
         export.clicked.connect(self.export)
         row.addWidget(export)
         close = QPushButton("Exit")
@@ -170,6 +187,22 @@ class Window(QWidget):
                 yield db
         finally:
             db.close()
+
+    def show_help(self):
+        QMessageBox.information(self, "Calendar Curator Help", """
+<h2>Getting started</h2>
+<ol>
+<li>Choose your local photo folder with <b>Browse</b> and set the year.</li>
+<li>Start Ollama locally. Use <b>Check local models</b> to confirm your model is available. The default is qwen3-vl:4b.</li>
+<li>Click <b>Scan</b> to find photos and create thumbnails.</li>
+<li>Optionally click <b>Quick review</b>. Enable the candidate limit and choose how many photos per month to analyze deeply.</li>
+<li>Click <b>Analyze / Resume</b>. Watch the progress, average time and estimate. <b>Stop</b> saves completed results.</li>
+<li>Choose a month and browse the <b>Shortlist</b>. Use <b>All photos</b> to see alternatives. Mark favorites or exclude photos.</li>
+<li>Click <b>Export favorites</b> to copy the originals into monthly folders.</li>
+</ol>
+<p><b>Privacy</b> Keep Ollama cloud disabled and use a trusted local server. Quick review runs locally. For strict offline use, disconnect networking.</p>
+<p>Hover over buttons for a short explanation.</p>
+""")
 
     def check_models(self):
         if getattr(self, "model_check", None) and self.model_check.state() != QProcess.NotRunning:
