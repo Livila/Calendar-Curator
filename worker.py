@@ -119,6 +119,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
     root = Path(folder).resolve()
     extensions = {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}
     paths = []
+    pending = 0
     emit(phase="counting")
     for path in root.rglob("*"):
         if path.suffix.lower() not in extensions or not path.is_file():
@@ -126,7 +127,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
         if path.resolve().is_relative_to(DATA.resolve()):
             continue
         try:
-            cached = db.execute("SELECT stamp,month FROM photos WHERE path=?", (str(path),)).fetchone()
+            cached = db.execute("SELECT stamp,month,score,model FROM photos WHERE path=?", (str(path),)).fetchone()
             if cached and cached[0] == stamp(path):
                 photo_year = int(cached[1][:4])
             else:
@@ -134,10 +135,16 @@ def run(folder, year, mode, model=DEFAULT_MODEL):
                     photo_year = image_date(image, path)[0].year
             if photo_year == int(year):
                 paths.append(path)
+                if mode == "analyze" and not (
+                    cached and cached[0] == stamp(path) and
+                    cached[2] is not None and cached[3] == model
+                ):
+                    pending += 1
         except (OSError, ValueError, TypeError):
             continue
     total = len(paths)
-    emit(phase="count", processed=0, total=total, remaining=total, percent=0)
+    emit(phase="count", processed=0, total=total, remaining=total, percent=0,
+         pending=pending if mode == "analyze" else None)
     processed = failed = 0
     for index, path in enumerate(paths, 1):
         failure = False

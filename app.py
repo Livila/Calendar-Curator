@@ -1,3 +1,4 @@
+from collections import deque
 from contextlib import contextmanager
 import json
 import sqlite3
@@ -34,6 +35,9 @@ class Window(QWidget):
         self.proc.errorOccurred.connect(lambda e: self.status.setText(self.proc.errorString()))
         self.active_image = None
         self.last_seconds = 0
+        self.timings = deque(maxlen=20)
+        self.pending = None
+        self.analyzed = 0
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.update_elapsed)
@@ -84,6 +88,8 @@ class Window(QWidget):
         layout.addWidget(self.progress)
         self.count_label = QLabel("Processed 0 · Remaining — · 0%")
         layout.addWidget(self.count_label)
+        self.eta_label = QLabel("Estimated time remaining —")
+        layout.addWidget(self.eta_label)
         self.status = QLabel("Ready · Local model: qwen3-vl:4b")
         layout.addWidget(self.status)
         self.month = QComboBox()
@@ -190,6 +196,10 @@ class Window(QWidget):
         self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText()]))
         self.progress.setRange(0,0)
         self.count_label.setText("Counting photos…")
+        self.timings.clear()
+        self.pending = None
+        self.analyzed = 0
+        self.eta_label.setText("Estimated time remaining — calculating")
         self.status.setText("Working…")
         for b in self.buttons: b.setEnabled(False)
 
@@ -202,6 +212,9 @@ class Window(QWidget):
                 if event.get("phase") == "counting":
                     self.count_label.setText("Counting photos…")
                 elif event.get("phase") == "count":
+                    if event.get("pending") is not None:
+                        self.pending = event["pending"]
+                        self.update_eta()
                     self.progress.setRange(0,100)
                     self.progress.setValue(event["percent"])
                     self.count_label.setText(
@@ -217,6 +230,9 @@ class Window(QWidget):
                     self.clock.stop()
                     self.active_image = None
                     self.last_seconds = event["seconds"]
+                    self.timings.append(self.last_seconds)
+                    self.analyzed += 1
+                    self.update_eta()
                 elif "error" in event:
                     self.clock.stop()
                     self.active_image = None
@@ -227,12 +243,34 @@ class Window(QWidget):
                     self.status.setText(f"Processed {self.count}: {Path(event['progress']).name} · last analysis {self.last_seconds:.1f}s")
             except (ValueError, KeyError): pass
 
+    def update_eta(self):
+        if self.pending is None:
+            self.eta_label.setText("Estimated time remaining —")
+            return
+        left = max(0, self.pending - self.analyzed)
+        if not left:
+            self.eta_label.setText("Estimated time remaining 00:00:00")
+            return
+        if not self.timings:
+            self.eta_label.setText("Estimated time remaining — measuring first photo")
+            return
+        import time
+        average = sum(self.timings) / len(self.timings)
+        seconds = average * left
+        if self.active_image:
+            seconds -= min(time.monotonic() - self.active_image[1], average * 0.9)
+        seconds = max(0, round(seconds))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self.eta_label.setText(f"Estimated time remaining {hours:02d}:{minutes:02d}:{seconds:02d}")
+
     def update_elapsed(self):
         if self.active_image:
             import time
             name, started = self.active_image
             elapsed = int(time.monotonic() - started)
             self.status.setText(f"Analyzing {name} · {elapsed // 60:02d}:{elapsed % 60:02d} elapsed")
+            self.update_eta()
 
     def stop(self):
         if self.proc.state() != QProcess.NotRunning:
@@ -248,6 +286,8 @@ class Window(QWidget):
     def finished(self,*args):
         self.clock.stop()
         self.active_image = None
+        if self.stopping or self.last_error:
+            self.eta_label.setText("Estimated time remaining — stopped")
         self.progress.setRange(0,100)
         if self.stopping or not args or args[0] != 0:
             self.status.setText("Stopped")
