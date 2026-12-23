@@ -171,6 +171,9 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                     pending += 1
         except (OSError, ValueError, TypeError):
             continue
+    if mode == "analyze":
+        choices = {p: c for p,c in db.execute("SELECT path,choice FROM photos")}
+        paths = [p for p in paths if choices.get(str(p), 0) != -1]
     if mode == "analyze" and quick_limit > 0:
         ranked = {}
         for path in paths:
@@ -180,13 +183,16 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 db.close()
                 return
             ranked.setdefault(row[0], []).append((row[2], str(path), path))
-        paths = [entry[2] for month in sorted(ranked)
-                 for entry in sorted(ranked[month], key=lambda x: (-x[0], x[1]))[:quick_limit]]
-        pending = 0
-        for path in paths:
-            row = db.execute("SELECT score,model FROM photos WHERE path=?", (str(path),)).fetchone()
-            if not row or row[0] is None or row[1] != model:
-                pending += 1
+        favorites = [p for p in paths if choices.get(str(p)) == 1]
+        paths = []
+        for month in sorted(ranked):
+            entries = sorted(ranked[month], key=lambda x: (-x[0], x[1]))
+            paths.extend(e[2] for e in [e for e in entries if choices.get(e[1], 0) != 1][:quick_limit])
+        paths.extend(favorites)
+    if mode == "analyze":
+        quick_scores = dict(db.execute("SELECT path,quick_score FROM photos"))
+        paths.sort(key=lambda p: (choices.get(str(p), 0) == 1,
+                                  -(quick_scores.get(str(p)) or 0), str(p)))
     total = len(paths)
     emit(phase="count", processed=0, total=total, remaining=total, percent=0,
          pending=pending if mode == "analyze" else None)
