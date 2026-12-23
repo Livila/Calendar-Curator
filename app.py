@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from PySide6.QtCore import QDate
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
-from PySide6.QtGui import QPixmap, QIcon
+from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence
 from PySide6.QtWidgets import QDateEdit, QCheckBox, QMenuBar, QInputDialog
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
@@ -180,15 +180,31 @@ class Window(QWidget):
         self.list.setWordWrap(True)
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.currentItemChanged.connect(self.preview)
+        self.review_shortcuts = []
+        for key, choice in [("F",1),("E",-1)]:
+            shortcut = QShortcut(QKeySequence(key), self.list)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(lambda c=choice: self.choose(c))
+            self.review_shortcuts.append(shortcut)
         layout.addWidget(self.list,2)
         pager = QHBoxLayout()
-        for label, delta in [("Previous", -1), ("Next", 1)]:
+        for label, delta in [("Previous page", -1), ("Next page", 1)]:
             b = QPushButton(label)
             b.clicked.connect(lambda checked=False,d=delta: self.turn_page(d))
             pager.addWidget(b)
         self.page_label = QLabel("")
         pager.addWidget(self.page_label)
         layout.addLayout(pager)
+        navigation = QHBoxLayout()
+        self.prev_photo = QPushButton("Previous photo")
+        self.next_photo = QPushButton("Next photo")
+        self.prev_photo.setToolTip("Preview the previous photo. Left arrow also works in the gallery.")
+        self.next_photo.setToolTip("Preview the next photo. Right arrow also works in the gallery.")
+        self.prev_photo.clicked.connect(lambda: self.move_photo(-1))
+        self.next_photo.clicked.connect(lambda: self.move_photo(1))
+        navigation.addWidget(self.prev_photo)
+        navigation.addWidget(self.next_photo)
+        layout.addLayout(navigation)
         self.photo = QLabel("Select a photo to preview")
         self.photo.setAlignment(Qt.AlignCenter)
         self.photo.setMinimumHeight(160)
@@ -645,6 +661,22 @@ class Window(QWidget):
             thumb = thumbnail_path(path, signature)
             if thumb.exists(): item.setIcon(QIcon(str(thumb)))
             self.list.addItem(item)
+    def move_photo(self, delta):
+        if not self.list.count(): return
+        row = self.list.currentRow()
+        if row < 0:
+            self.list.setCurrentRow(0)
+            return
+        target = row + delta
+        if target < 0 and self.page > 0:
+            self.turn_page(-1)
+            self.list.setCurrentRow(self.list.count()-1)
+        elif target >= self.list.count() and self.page*100+self.list.count() < self.total:
+            self.turn_page(1)
+            self.list.setCurrentRow(0)
+        elif 0 <= target < self.list.count():
+            self.list.setCurrentRow(target)
+
     def preview(self,item,previous=None):
         if not item: return
         with self.db() as db:
@@ -671,8 +703,14 @@ class Window(QWidget):
         item = self.list.currentItem()
         if not item: return
         path = item.data(Qt.UserRole)
+        old_row = self.list.currentRow()
         with self.db() as db: db.execute("UPDATE photos SET choice=? WHERE path=?",(c,path))
         self.gallery()
+        if self.list.count():
+            # Keep reviewing at the same position if the marked image disappears.
+            matching = next((i for i in range(self.list.count())
+                             if self.list.item(i).data(Qt.UserRole)==path), None)
+            self.list.setCurrentRow(matching if matching is not None else min(old_row,self.list.count()-1))
 
     def export(self, include_shortlist=False):
         import shutil

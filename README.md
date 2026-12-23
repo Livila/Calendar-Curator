@@ -134,3 +134,5 @@ The CLI supports equivalent shortlist listing
 
     py calendar_curator.py --action list --period week --year 2026
     py calendar_curator.py --action list --period range --start-date 2026-03-01 --end-date 2026-03-31
+
+In the gallery, use Previous photo and Next photo to move through previews, including across pages. With the gallery focused, use F to favorite or E to exclude.
