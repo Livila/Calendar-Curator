@@ -7,6 +7,7 @@ import os
 import sys
 import worker
 import project_store
+from prompt_dialog import PromptDialog
 import subprocess
 from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
@@ -58,6 +59,9 @@ class Window(QWidget):
             ("Import Project", self.import_project), ("Reset Analysis", self.reset_analysis)
         ]:
             project.addAction(label).triggered.connect(action)
+        settings_menu = self.menu.addMenu("Settings")
+        settings_menu.addAction("Analysis prompt").triggered.connect(self.edit_prompt)
+        settings_menu.addAction("Compare selected photos").triggered.connect(self.compare_selected)
         layout.setMenuBar(self.menu)
         row = QHBoxLayout()
         self.folder = QLineEdit()
@@ -151,6 +155,7 @@ class Window(QWidget):
         self.list.setMovement(QListWidget.Static)
         self.list.setIconSize(__import__("PySide6.QtCore", fromlist=["QSize"]).QSize(150,110))
         self.list.setWordWrap(True)
+        self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.currentItemChanged.connect(self.preview)
         layout.addWidget(self.list,2)
         pager = QHBoxLayout()
@@ -250,6 +255,41 @@ class Window(QWidget):
         except Exception as exc:
             self.status.setText("Local Ollama check failed: " + str(exc))
 
+    def edit_prompt(self):
+        if self.can_switch():
+            PromptDialog(self, self.project_dir, self.model.currentText(), worker_command).exec()
+
+    def compare_selected(self):
+        if not self.can_switch(): return
+        paths = [item.data(Qt.UserRole) for item in self.list.selectedItems()]
+        if not 2 <= len(paths) <= 5:
+            QMessageBox.information(self, "Compare", "Select 2–5 photos from the same month.")
+            return
+        with self.db() as db:
+            months = {db.execute("SELECT month FROM photos WHERE path=?", (p,)).fetchone()[0] for p in paths}
+        if len(months) != 1:
+            QMessageBox.information(self, "Compare", "Choose photos from the same month.")
+            return
+        self.comparison_paths = paths
+        self.comparison = QProcess(self)
+        self.comparison.finished.connect(self.comparison_ready)
+        self.comparison.start(*worker_command(["--compare", self.model.currentText(), *paths]))
+        self.status.setText("Comparing selected photos locally…")
+
+    def comparison_ready(self,*args):
+        try:
+            data=json.loads(bytes(self.comparison.readAllStandardOutput()).decode())
+            result = data.get("result")
+            if result:
+                names = [Path(p).name for p in self.comparison_paths]
+                ranking = "\n".join(f"{i}. {names[n-1]}" for i,n in enumerate(result["ranking"],1))
+                message = ranking + "\n\n" + result["reason"]
+            else:
+                message = data.get("error", "Comparison failed")
+            QMessageBox.information(self,"Monthly comparison",message)
+        except Exception as exc:
+            self.status.setText(str(exc))
+
     def configure_project(self, folder):
         self.project_dir = Path(folder).resolve()
         worker.DATA = self.project_dir
@@ -267,6 +307,9 @@ class Window(QWidget):
         return self.settings.status() == QSettings.NoError
 
     def can_switch(self):
+        if getattr(self,"comparison",None) and self.comparison.state() != QProcess.NotRunning:
+            QMessageBox.information(self,"Project","Wait for the comparison to finish.")
+            return False
         if self.proc.state() != QProcess.NotRunning or (
             getattr(self, "model_check", None) and self.model_check.state() != QProcess.NotRunning
         ):
@@ -617,6 +660,9 @@ class Window(QWidget):
         self.status.setText(f"Exported {len(rows)} favorites")
 
     def closeEvent(self,event):
+        if getattr(self,"comparison",None) and self.comparison.state()!=QProcess.NotRunning:
+            self.comparison.kill()
+            self.comparison.waitForFinished(1000)
         self.save_project()
         if self.proc.state() != QProcess.NotRunning:
             self.proc.terminate()
