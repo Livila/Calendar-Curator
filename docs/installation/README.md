@@ -147,4 +147,11 @@ Build on the target operating system. Packages are written to `dist`. Back up an
 
 ## Releases
 
+Calendar Curator uses major, minor and patch version numbers. The current version lives in `app_version.py` and is shared by the Python package, desktop About dialog, CLI and release archives.
+
+Before publishing, update `__version__`, run the tests and commit the change. Create a tag matching the version exactly, for example `v1.0.0`. The release workflow checks the tag against the version before building. Tags and commits are published only when you push them.
+
+To check the version locally, run `python -m app_version` or `python -m app_version --check-tag v1.0.0`. The CLI also supports `--version`.
+
+
 A pushed tag matching `v*` triggers the release workflow. It runs tests and native builds, then publishes archives and SHA-256 checksums. Review tracked files and Git author metadata before pushing. Keep photos and project databases outside the repository.

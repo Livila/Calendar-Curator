@@ -13,6 +13,7 @@ import sys
 import time
 from contextlib import closing
 
+from app_version import __version__
 import project_store
 import worker
 
@@ -57,6 +58,7 @@ class ProgressWriter:
 
 def main():
     parser = argparse.ArgumentParser(description="Local Calendar Curator processing and project review.")
+    parser.add_argument("--version", action="version", version=f"Calendar Curator {__version__}")
     parser.add_argument("source", nargs="?", type=Path, help="Photo folder. Defaults to the project's saved folder.")
     parser.add_argument("output", nargs="?", type=Path, help="New export folder. Defaults to a timestamped folder.")
     parser.add_argument("--project", type=Path, help="Project folder containing project.json. Defaults to the active project.")
