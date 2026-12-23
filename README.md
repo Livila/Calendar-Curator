@@ -64,3 +64,15 @@ The existing data folder becomes the default project. If a referenced photo fold
 Run the project storage test with
 
     py -m unittest -v tests_projects
+
+## Command-line projects
+
+The CLI shares the desktop project database, settings, quick review, analysis ordering and local Ollama worker. Close or stop desktop processing before resetting or changing the same project from the CLI.
+
+    py calendar_curator.py --help
+    py calendar_curator.py "C:\Photos" --project "C:\Projects\Family" --action quick --year 2026
+    py calendar_curator.py "C:\Photos" --project "C:\Projects\Family" --action analyze --quick-limit 30
+    py calendar_curator.py --project "C:\Projects\Family" --action export "C:\Exports\Calendar"
+    py calendar_curator.py --project "C:\Projects\Family" --action review --photo "C:\Photos\photo.heic" --choice favorite
+
+Actions include scan, quick, analyze, export, favorites, review, settings, reset, new, save-as and import. Reset requires --yes. Use --action settings to save supplied settings to the project. Omit --quick-limit to use the saved setting, or pass 0 for unlimited analysis.
