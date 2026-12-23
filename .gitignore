@@ -29,3 +29,8 @@ dist/
 .idea/
 .env
 .env.*
+
+# Local build environment
+.venv-build/
+# Build specs are tracked for reproducible builds
+!CalendarCurator.spec

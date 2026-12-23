@@ -4,18 +4,28 @@ import sqlite3
 import sys
 import subprocess
 from pathlib import Path
-from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
 from worker import thumbnail_path, near_duplicate, DEFAULT_MODEL, connect as initialize_database
 pillow_heif.register_heif_opener()
-BASE = Path(__file__).resolve().parent
+BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+
+def worker_command(arguments):
+    if getattr(sys, "frozen", False):
+        name = "calendar-worker.exe" if sys.platform == "win32" else "calendar-worker"
+        return str(BASE / name), list(arguments)
+    return sys.executable, [str(BASE / "worker.py"), *arguments]
 
 class Window(QWidget):
     def __init__(self):
         super().__init__()
+        (BASE / "data").mkdir(exist_ok=True)
+        self.settings = QSettings(str(BASE / "data" / "settings.ini"), QSettings.IniFormat)
+        icon_root = Path(getattr(sys, "_MEIPASS", BASE))
+        self.setWindowIcon(QIcon(str(icon_root / "assets" / "calendar.png")))
         self.setWindowTitle("Calendar Curator")
         self.resize(1000,700)
         self.proc = QProcess(self)
@@ -29,6 +39,7 @@ class Window(QWidget):
         row = QHBoxLayout()
         self.folder = QLineEdit()
         self.folder.setPlaceholderText("Choose your photo folder")
+        self.folder.setText(self.settings.value("folder", "", type=str))
         row.addWidget(self.folder)
         browse = QPushButton("Browse")
         browse.clicked.connect(self.browse)
@@ -37,7 +48,7 @@ class Window(QWidget):
         row = QHBoxLayout()
         self.year = QSpinBox()
         self.year.setRange(1900,2100)
-        self.year.setValue(2026)
+        self.year.setValue(self.settings.value("year", 2026, type=int))
         row.addWidget(QLabel("Year"))
         row.addWidget(self.year)
         self.buttons = []
@@ -54,6 +65,10 @@ class Window(QWidget):
         modelrow.addWidget(QLabel("Local model"))
         self.model = QComboBox()
         self.model.addItem(DEFAULT_MODEL)
+        saved_model = self.settings.value("model", DEFAULT_MODEL, type=str)
+        if saved_model and "cloud" not in saved_model.lower() and saved_model != DEFAULT_MODEL:
+            self.model.addItem(saved_model)
+            self.model.setCurrentText(saved_model)
         modelrow.addWidget(self.model)
         refresh = QPushButton("Check local models")
         refresh.clicked.connect(self.check_models)
@@ -76,7 +91,7 @@ class Window(QWidget):
         filters.addWidget(QLabel("Shortlist per month"))
         self.limit = QSpinBox()
         self.limit.setRange(1, 100)
-        self.limit.setValue(5)
+        self.limit.setValue(self.settings.value("limit", 5, type=int))
         self.limit.valueChanged.connect(self.reset_page)
         filters.addWidget(self.limit)
         filters.addStretch()
@@ -134,7 +149,7 @@ class Window(QWidget):
             return
         self.model_check = QProcess(self)
         self.model_check.finished.connect(self.models_ready)
-        self.model_check.start(sys.executable, [str(BASE/"worker.py"), "--models"])
+        self.model_check.start(*worker_command(["--models"]))
         self.status.setText("Checking local Ollama…")
 
     def models_ready(self, code, status):
@@ -165,7 +180,7 @@ class Window(QWidget):
         self.count = 0
         self.stopping = False
         self.last_error = ""
-        self.proc.start(sys.executable,[str(BASE/"worker.py"),self.folder.text(),str(self.year.value()),mode,self.model.currentText()])
+        self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText()]))
         self.progress.setRange(0,0)
         self.status.setText("Working…")
         for b in self.buttons: b.setEnabled(False)
@@ -308,6 +323,11 @@ class Window(QWidget):
         self.status.setText(f"Exported {len(rows)} favorites")
 
     def closeEvent(self,event):
+        self.settings.setValue("year", self.year.value())
+        self.settings.setValue("folder", self.folder.text())
+        self.settings.setValue("limit", self.limit.value())
+        self.settings.setValue("model", self.model.currentText() or DEFAULT_MODEL)
+        self.settings.sync()
         if self.proc.state() != QProcess.NotRunning:
             self.proc.terminate()
             if not self.proc.waitForFinished(500):

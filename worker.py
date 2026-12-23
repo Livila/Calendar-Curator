@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 import pillow_heif
 pillow_heif.register_heif_opener()
 
-DATA = Path(__file__).resolve().parent / "data"
+DATA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent) / "data"
 
 def connect():
     DATA.mkdir(exist_ok=True)
