@@ -1,3 +1,4 @@
+import prompts
 import hashlib
 import base64
 import csv
@@ -77,12 +78,16 @@ def verify_local_model(model=DEFAULT_MODEL):
     finally:
         conn.close()
 
-def local_score(image, model=DEFAULT_MODEL):
+def matches_model(stored, model):
+    # Preserve the prompt hash of the result while reusing previously reviewed scores.
+    return bool(stored) and (stored == model or stored.startswith(model + "|"))
+
+def local_score(image, model=DEFAULT_MODEL, prompt=None):
     buf = io.BytesIO()
     image.thumbnail((1024, 1024))
     image.convert("RGB").save(buf, "JPEG", quality=85)
     schema = {"type":"object","properties":{"score":{"type":"integer","minimum":0,"maximum":10},"description":{"type":"string"},"reason":{"type":"string"}},"required":["score","description","reason"]}
-    body = {"model":model,"stream":False,"think":False,"keep_alive":MODEL_KEEP_ALIVE,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":"Rate this photo 0-10 for a personal memory calendar using visible composition, clarity and memorable moments. Describe briefly and explain the score. Do not infer identities.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
+    body = {"model":model,"stream":False,"think":False,"keep_alive":MODEL_KEEP_ALIVE,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":(prompt or prompts.read(DATA)) + " Return a score from 0 to 10, a brief description and a reason. Follow the required JSON schema.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
     conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=INFERENCE_TIMEOUT)
     try:
         conn.request("POST", "/api/chat", json.dumps(body), {"Content-Type":"application/json"})
@@ -144,6 +149,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
     if mode == "quick":
         return quick_review(folder, year, model)
     quick_limit = int(quick_limit)
+    cache_model = model + "|" + prompts.version(prompts.read(DATA))
     if mode == "analyze":
         try:
             verify_local_model(model)
@@ -172,7 +178,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 paths.append(path)
                 if mode == "analyze" and not (
                     cached and cached[0] == stamp(path) and
-                    cached[2] is not None and cached[3] == model
+                    cached[2] is not None and matches_model(cached[3], model)
                 ):
                     pending += 1
         except (OSError, ValueError, TypeError):
@@ -202,7 +208,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
     if mode == "analyze":
         pending = sum(1 for path in paths if not (
             (row := db.execute("SELECT stamp,score,model FROM photos WHERE path=?", (str(path),)).fetchone())
-            and row[0] == stamp(path) and row[1] is not None and row[2] == model))
+            and row[0] == stamp(path) and row[1] is not None and matches_model(row[2], model)))
     total = len(paths)
     emit(phase="count", processed=0, total=total, remaining=total, percent=0,
          pending=pending if mode == "analyze" else None)
@@ -214,7 +220,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
             # Avoid decoding large HEIC files again when the cached result is current.
             if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists():
-                if mode == "scan" or (old[1] is not None and old[2] == model):
+                if mode == "scan" or (old[1] is not None and matches_model(old[2], model)):
                     continue
             with Image.open(path) as im:
                 date, origin = image_date(im, path)
@@ -229,7 +235,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 if old and old[0] == sig and not old[3]:
                     db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
                     db.commit()
-                if old and old[0] == sig and (mode == "scan" or (old[1] is not None and old[2] == model)):
+                if old and old[0] == sig and (mode == "scan" or (old[1] is not None and matches_model(old[2], model))):
                     continue
                 if not old or old[0] != sig:
                     db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, quick_score=NULL, choice=0", (key,sig,month,origin))
@@ -244,7 +250,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                     im.thumbnail((1400,1400))
                     preview = ImageOps.exif_transpose(im)
                     score, desc, reason = local_score(preview, model)
-                    db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=?", (score,desc,reason,model,key))
+                    db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=?", (score,desc,reason,cache_model,key))
                     db.commit()
                     emit(phase="analyzed", seconds=round(time.monotonic()-started, 1))
             print(json.dumps({"progress":str(path)}), flush=True)
@@ -287,8 +293,52 @@ def list_models():
     finally:
         conn.close()
 
+def test_prompt(path, model, prompt):
+    verify_local_model(model)
+    with Image.open(path) as image:
+        return local_score(ImageOps.exif_transpose(image), model, prompt)
+
+def compare_month(paths, model=DEFAULT_MODEL):
+    verify_local_model(model)
+    if not 2 <= len(paths) <= 5:
+        raise ValueError("Compare between 2 and 5 photos.")
+    images = []
+    for path in paths:
+        with Image.open(path) as image:
+            preview = ImageOps.exif_transpose(image).convert("RGB")
+            preview.thumbnail((768,768))
+            buf = io.BytesIO()
+            preview.save(buf, "JPEG", quality=85)
+            images.append(base64.b64encode(buf.getvalue()).decode())
+    schema = {"type":"object","properties":{
+        "ranking":{"type":"array","items":{"type":"integer"}},
+        "reason":{"type":"string"}},"required":["ranking","reason"]}
+    body = {"model":model,"stream":False,"think":False,"format":schema,
+            "messages":[{"role":"user","content":prompts.read(DATA) +
+            " Compare these images in order, numbered from 1. Rank all image numbers from best to worst for a varied calendar. Explain your choices briefly.",
+            "images":images}]}
+    conn = http.client.HTTPConnection("127.0.0.1",11434,timeout=INFERENCE_TIMEOUT)
+    try:
+        conn.request("POST","/api/chat",json.dumps(body),{"Content-Type":"application/json"})
+        response = conn.getresponse()
+        if response.status != 200: raise RuntimeError(f"Ollama returned {response.status}")
+        result = json.loads(json.loads(response.read())["message"]["content"])
+        if sorted(result["ranking"]) != list(range(1,len(paths)+1)):
+            raise ValueError("Invalid comparison ranking")
+        return result
+    finally:
+        conn.close()
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--models"]:
+    if sys.argv[1:2] == ["--prompt-test"]:
+        try:
+            print(json.dumps({"result":test_prompt(sys.argv[2],sys.argv[3],sys.argv[4])}),flush=True)
+        except Exception as exc: print(json.dumps({"error":str(exc)}),flush=True)
+    elif sys.argv[1:2] == ["--compare"]:
+        try:
+            print(json.dumps({"result":compare_month(sys.argv[3:],sys.argv[2])}),flush=True)
+        except Exception as exc: print(json.dumps({"error":str(exc)}),flush=True)
+    elif sys.argv[1:] == ["--models"]:
         list_models()
     else:
         run(*sys.argv[1:6])

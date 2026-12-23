@@ -26,7 +26,7 @@ def copy_project(source, destination, name):
         raise ValueError("Choose a new folder outside the source project.")
     destination.mkdir(parents=True)
     try:
-        for filename in ("settings.ini",):
+        for filename in ("settings.ini", "prompt.json"):
             if (source/filename).exists():
                 shutil.copy2(source/filename, destination/filename)
         if (source/"calendar.db").exists():
