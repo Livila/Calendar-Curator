@@ -2,12 +2,15 @@ from collections import deque
 from contextlib import contextmanager
 import json
 import sqlite3
+import os
 import sys
+import worker
+import project_store
 import subprocess
 from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QCheckBox, QMenuBar, QInputDialog
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
@@ -24,8 +27,8 @@ def worker_command(arguments):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        (BASE / "data").mkdir(exist_ok=True)
-        self.settings = QSettings(str(BASE / "data" / "settings.ini"), QSettings.IniFormat)
+        self.project_dir = project_store.active_project(BASE)
+        self.configure_project(self.project_dir)
         icon_root = Path(getattr(sys, "_MEIPASS", BASE))
         self.setWindowIcon(QIcon(str(icon_root / "assets" / "calendar.png")))
         self.setWindowTitle("Calendar Curator")
@@ -46,6 +49,15 @@ class Window(QWidget):
         self.last_error = ""
         self.buf = ""
         layout = QVBoxLayout(self)
+        self.menu = QMenuBar(self)
+        project = self.menu.addMenu("Project")
+        for label, action in [
+            ("New Project", self.new_project), ("Open Project", self.open_project),
+            ("Save Project", self.save_project), ("Save Project As", self.save_as),
+            ("Import Project", self.import_project), ("Reset Analysis", self.reset_analysis)
+        ]:
+            project.addAction(label).triggered.connect(action)
+        layout.setMenuBar(self.menu)
         row = QHBoxLayout()
         self.folder = QLineEdit()
         self.folder.setPlaceholderText("Choose your photo folder")
@@ -179,13 +191,21 @@ class Window(QWidget):
         close.clicked.connect(self.close)
         row.addWidget(close)
         layout.addLayout(row)
-        if (BASE / 'data' / 'calendar.db').exists():
+        if (self.project_dir / 'calendar.db').exists():
             initialize_database().close()
+        self.setWindowTitle("Calendar Curator — " + self.project_dir.name)
         self.reload()
+        self.save_timer = QTimer(self)
+        self.save_timer.setSingleShot(True)
+        self.save_timer.setInterval(500)
+        self.save_timer.timeout.connect(self.save_project)
+        for signal in (self.folder.textChanged, self.year.valueChanged, self.limit.valueChanged,
+                       self.use_quick.toggled, self.quick_limit.valueChanged, self.model.currentTextChanged):
+            signal.connect(lambda *args: self.save_timer.start())
 
     @contextmanager
     def db(self):
-        db = sqlite3.connect(BASE / "data" / "calendar.db", timeout=10)
+        db = sqlite3.connect(self.project_dir / "calendar.db", timeout=10)
         try:
             with db:
                 yield db
@@ -228,6 +248,114 @@ class Window(QWidget):
             self.status.setText("Local Ollama reachable. Models checked again before analysis.")
         except Exception as exc:
             self.status.setText("Local Ollama check failed: " + str(exc))
+
+    def configure_project(self, folder):
+        self.project_dir = Path(folder).resolve()
+        worker.DATA = self.project_dir
+        os.environ["CALENDAR_CURATOR_DATA"] = str(self.project_dir)
+        self.settings = QSettings(str(self.project_dir / "settings.ini"), QSettings.IniFormat)
+
+    def save_project(self):
+        for key, value in {
+            "use_quick": self.use_quick.isChecked(), "quick_limit": self.quick_limit.value(),
+            "year": self.year.value(), "folder": self.folder.text(), "limit": self.limit.value(),
+            "model": self.model.currentText() or DEFAULT_MODEL
+        }.items():
+            self.settings.setValue(key, value)
+        self.settings.sync()
+        return self.settings.status() == QSettings.NoError
+
+    def can_switch(self):
+        if self.proc.state() != QProcess.NotRunning or (
+            getattr(self, "model_check", None) and self.model_check.state() != QProcess.NotRunning
+        ):
+            QMessageBox.information(self, "Project", "Stop the current operation before switching projects.")
+            return False
+        return True
+
+    def switch_project(self, folder):
+        if not self.can_switch(): return
+        if not self.save_project():
+            QMessageBox.warning(self, "Project", "Could not save current settings.")
+            return
+        self.configure_project(folder)
+        project_store.remember(BASE, self.project_dir)
+        self.year.setValue(self.settings.value("year", 2026, type=int))
+        self.folder.setText(self.settings.value("folder", "", type=str))
+        self.limit.setValue(self.settings.value("limit", 5, type=int))
+        self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
+        self.quick_limit.setValue(self.settings.value("quick_limit", 30, type=int))
+        model = self.settings.value("model", DEFAULT_MODEL, type=str) or DEFAULT_MODEL
+        self.model.clear()
+        self.model.addItem(DEFAULT_MODEL)
+        if model != DEFAULT_MODEL and "cloud" not in model.lower():
+            self.model.addItem(model)
+            self.model.setCurrentText(model)
+        initialize_database().close()
+        self.setWindowTitle("Calendar Curator — " + self.project_dir.name)
+        self.status.setText("Project: " + str(self.project_dir))
+        self.reload()
+
+    def destination(self):
+        parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for new project")
+        if not parent: return None
+        name, ok = QInputDialog.getText(self, "Project name", "Folder name")
+        name = name.strip()
+        if not ok or not name: return None
+        if name in (".", "..") or Path(name).name != name or "/" in name or chr(92) in name:
+            QMessageBox.warning(self, "Project", "Enter a single folder name.")
+            return None
+        return Path(parent) / name
+
+    def new_project(self):
+        if not self.can_switch(): return
+        dest = self.destination()
+        if not dest: return
+        try:
+            dest.mkdir()
+            project_store.initialize(dest)
+            self.switch_project(dest)
+        except OSError as exc: QMessageBox.warning(self, "Project", str(exc))
+
+    def open_project(self):
+        if not self.can_switch(): return
+        path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "Project file (project.json)")
+        if not path: return
+        try: self.switch_project(project_store.validate(Path(path).parent))
+        except (OSError, ValueError, KeyError) as exc: QMessageBox.warning(self, "Project", str(exc))
+
+    def save_as(self):
+        if not self.can_switch() or not self.save_project(): return
+        dest = self.destination()
+        if not dest: return
+        try:
+            project_store.copy_project(self.project_dir, dest, dest.name)
+            self.switch_project(dest)
+        except (OSError, ValueError, RuntimeError) as exc: QMessageBox.warning(self, "Project", str(exc))
+
+    def import_project(self):
+        if not self.can_switch(): return
+        path, _ = QFileDialog.getOpenFileName(self, "Import project", "", "Project file (project.json)")
+        if not path: return
+        try:
+            source = project_store.validate(Path(path).parent)
+            dest = self.destination()
+            if not dest: return
+            project_store.copy_project(source, dest, dest.name)
+            self.switch_project(dest)
+        except (OSError, ValueError, RuntimeError) as exc: QMessageBox.warning(self, "Project", str(exc))
+
+    def reset_analysis(self):
+        if not self.can_switch(): return
+        answer = QMessageBox.question(self, "Reset analysis",
+            "Clear AI scores and descriptions for this project? Favorites, exclusions, quick scores and original photos will be preserved.",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Yes: return
+        initialize_database().close()
+        with self.db() as db:
+            db.execute("UPDATE photos SET score=NULL, description=NULL, reason=NULL, model=NULL")
+        self.reload()
+        self.status.setText("Analysis reset. Review choices preserved.")
 
     def browse(self):
         p = QFileDialog.getExistingDirectory(self,"Photo folder")
@@ -366,7 +494,10 @@ class Window(QWidget):
         self.stopping = False
         self.reload()
     def reload(self):
-        if not (BASE/"data"/"calendar.db").exists(): return
+        if not (self.project_dir/"calendar.db").exists():
+            self.month.clear()
+            self.list.clear()
+            return
         with self.db() as db:
             months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos ORDER BY month")]
         self.month.blockSignals(True)
@@ -485,13 +616,7 @@ class Window(QWidget):
         self.status.setText(f"Exported {len(rows)} favorites")
 
     def closeEvent(self,event):
-        self.settings.setValue("use_quick", self.use_quick.isChecked())
-        self.settings.setValue("quick_limit", self.quick_limit.value())
-        self.settings.setValue("year", self.year.value())
-        self.settings.setValue("folder", self.folder.text())
-        self.settings.setValue("limit", self.limit.value())
-        self.settings.setValue("model", self.model.currentText() or DEFAULT_MODEL)
-        self.settings.sync()
+        self.save_project()
         if self.proc.state() != QProcess.NotRunning:
             self.proc.terminate()
             if not self.proc.waitForFinished(500):
