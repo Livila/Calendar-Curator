@@ -77,7 +77,7 @@ Continue to [Install the application](#install-the-application).
 
 ## Install the application
 
-Extract a platform package from the release and keep its contents together, or install from source below. Run commands from the repository root.
+Extract a platform package from the release and keep its contents together, or install from source below. Run commands from the repository root. The source installation creates launchers inside `.venv`; no activation is required when using the paths below.
 
 ### Linux and macOS source installation
 
@@ -101,6 +101,14 @@ py -m venv .venv
 
 Run `ollama ps` to see loaded models. Check Ollama's server log for `Ollama cloud disabled: true` after restarting. See the [Ollama FAQ](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features) for cloud settings and log locations.
 
+Log locations depend on the installation:
+
+- Linux systemd service: `journalctl -u ollama` (use sudo if required).
+- macOS: `~/.ollama/logs/server.log`.
+- Windows: `%LOCALAPPDATA%\Ollama\server.log`.
+
+The CLI and GUI commands above use explicit virtual-environment paths. You can also activate the environment and use the shorter command names.
+
 Calendar Curator checks local model metadata before sending previews to the loopback server. Keep Ollama bound to localhost. For strict offline operation, disconnect networking after setup. Model downloads and dependency installation require internet access.
 
 ## First review
@@ -117,14 +125,25 @@ Choose a folder and year, click Scan, optionally run Quick review, then Analyze 
 
 ## Build from source
 
-Install the build dependencies in a virtual environment.
+From the repository root, create a build environment and install its dependencies.
 
-```text
-python -m pip install -r requirements.txt -r requirements-build.txt
-python build_app.py
+**Linux and macOS**
+
+```bash
+python3 -m venv .venv-build
+.venv-build/bin/python -m pip install -r requirements.txt -r requirements-build.txt
+.venv-build/bin/python build_app.py
 ```
 
-Use the environment's Python executable if it is not activated. Build on the target operating system. Packages are written to `dist`. Back up any project data inside an existing distribution folder before rebuilding.
+**Windows PowerShell**
+
+```powershell
+py -m venv .venv-build
+.\.venv-build\Scripts\python.exe -m pip install -r requirements.txt -r requirements-build.txt
+.\.venv-build\Scripts\python.exe build_app.py
+```
+
+Build on the target operating system. Packages are written to `dist`. Back up any project data inside an existing distribution folder before rebuilding.
 
 ## Releases
 

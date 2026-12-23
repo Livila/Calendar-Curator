@@ -18,7 +18,7 @@ See the [installation and privacy guide](docs/installation/README.md) for Linux,
 
 ## Quick start
 
-After installing Python and Ollama, download the local model
+Follow the [installation guide](docs/installation/README.md) to install Python and Ollama and disable Ollama cloud features. Then download the local model
 
 ```text
 ollama pull qwen3-vl:4b
@@ -55,21 +55,42 @@ Original photos remain in place. Projects save results and settings locally. Use
 
 ### Command line
 
-```text
-calendar-curator --help
-calendar-curator "path/to/photos" --action quick --year 2026
-calendar-curator "path/to/photos" --action analyze --quick-limit 30
-calendar-curator --action export
+Run these commands from the repository root after completing Quick start. Replace the example photo path with your own folder.
+
+**Linux and macOS**
+
+```bash
+.venv/bin/calendar-curator --help
+.venv/bin/calendar-curator "/path/to/photos" --action quick --year 2026
+.venv/bin/calendar-curator "/path/to/photos" --action analyze --year 2026 --quick-limit 30
+.venv/bin/calendar-curator --action export --year 2026
 ```
 
-The CLI and desktop share project data. Stop processing before changing the same project from another interface.
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\calendar-curator.exe --help
+.\.venv\Scripts\calendar-curator.exe "C:\Photos" --action quick --year 2026
+.\.venv\Scripts\calendar-curator.exe "C:\Photos" --action analyze --year 2026 --quick-limit 30
+.\.venv\Scripts\calendar-curator.exe --action export --year 2026
+```
+
+Export creates a timestamped folder in the current directory. The CLI and desktop share project data. Stop processing before changing the same project from another interface.
 
 ## Development and builds
 
-Run offline tests with
+Run offline tests from the repository root using the virtual environment:
 
-```text
-python -m unittest -v tests_local tests_reliability tests_quick tests_choices tests_projects tests_cli tests_prompts tests_gui
+**Linux and macOS**
+
+```bash
+.venv/bin/python -m unittest -v tests_local tests_reliability tests_quick tests_choices tests_projects tests_cli tests_prompts tests_gui
+```
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest -v tests_local tests_reliability tests_quick tests_choices tests_projects tests_cli tests_prompts tests_gui
 ```
 
 GitHub Actions tests Linux, macOS and Windows and builds native GUI and CLI packages. Tests use generated images and mocked model calls. See the [installation guide](docs/installation/README.md#build-from-source) for local builds and [release instructions](docs/installation/README.md#releases) for publishing.
