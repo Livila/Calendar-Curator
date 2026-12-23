@@ -24,7 +24,7 @@ BASE = data_base(__file__)
 def worker_command(arguments):
     if getattr(sys, "frozen", False):
         name = "calendar-worker.exe" if sys.platform == "win32" else "calendar-worker"
-        return str(BASE / name), list(arguments)
+        return str(Path(sys.executable).resolve().parent / name), list(arguments)
     return sys.executable, ["-m", "worker", *arguments]
 
 class Window(QWidget):

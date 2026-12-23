@@ -91,3 +91,15 @@ CLI equivalents include
     py calendar_curator.py --action compare --photos "C:\Photos\a.jpg" "C:\Photos\b.jpg"
 
 Use --project to target a specific project. Model calls use the trusted local Ollama server. Testing requires that the local vision model is installed. Comparing images can take longer and consumes more memory than scoring one image.
+
+## GitHub Actions and native packages
+
+The Test workflow runs synthetic offline tests on Windows, Ubuntu and macOS with Python 3.11 and 3.13. Build packages runs the tests, builds on each native operating system, smoke-tests the bundled CLI and HEIC worker, then uploads downloadable workflow artifacts. It also supports manual execution from the Actions tab. No Ollama server or personal photos are needed in CI.
+
+Artifacts are CalendarCurator-Windows.zip, CalendarCurator-Linux.tar.gz and CalendarCurator-macOS.zip. Each contains the desktop app, CLI and worker. Keep the bundle together. macOS packages are not notarized or developer-signed for distribution. Linux builds target the runner's system libraries and should be tested on the intended distribution.
+
+Install the Python distribution locally with `python -m pip install .`. Launch `calendar-curator --help` or `calendar-curator-gui`. Editable development installs use `python -m pip install -e .`.
+
+Build locally with `python build_app.py` after installing requirements.txt and requirements-build.txt. Build on the target operating system. On macOS and Linux packaged projects use the user's application data directory. Windows portable builds use a writable directory beside the executable. CALENDAR_CURATOR_HOME overrides the storage location.
+
+GitHub Actions uses remote runners. Only tracked source and generated test data belong in the repository. The privacy check rejects tracked photo files, databases, logs and certain personal paths. Review your staged files and Git author metadata before pushing. No release publishing workflow is enabled.

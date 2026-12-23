@@ -182,7 +182,7 @@ def main():
 
 def entry():
     logdir = BASE/"logs"
-    logdir.mkdir(exist_ok=True)
+    logdir.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(logdir/"calendar_curator.log",maxBytes=2*1024*1024,backupCount=3,encoding="utf-8")
     logging.basicConfig(level=logging.INFO, handlers=[handler], format="%(asctime)s %(levelname)s %(message)s")
     start = time.perf_counter()

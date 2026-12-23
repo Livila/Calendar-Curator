@@ -35,3 +35,6 @@ dist/
 # Build specs are tracked for reproducible builds
 !CalendarCurator.spec
 !assets/calendar.png
+
+# Python packaging metadata
+*.egg-info/

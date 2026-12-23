@@ -1,0 +1,47 @@
+name: Build packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    uses: ./.github/workflows/test.yml
+  build:
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows
+          - os: ubuntu-latest
+            platform: Linux
+          - os: macos-latest
+            platform: macOS
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - run: python scripts/check_privacy.py
+      - run: python build_app.py
+      - name: Verify native bundle with generated HEIC
+        if: runner.os != 'macOS'
+        run: python scripts/smoke_bundle.py dist/CalendarCurator
+      - name: Verify macOS bundle
+        if: runner.os == 'macOS'
+        run: python scripts/smoke_bundle.py "dist/Calendar Curator.app"
+      - run: python scripts/package_bundle.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CalendarCurator-${{ matrix.platform }}
+          path: |
+            dist/CalendarCurator-*.zip
+            dist/CalendarCurator-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
