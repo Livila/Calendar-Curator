@@ -106,13 +106,13 @@ Run offline tests from the repository root using the virtual environment:
 **Linux and macOS**
 
 ```bash
-.venv/bin/python -m unittest -v tests_local tests_reliability tests_quick tests_choices tests_projects tests_cli tests_prompts tests_gui
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 **Windows PowerShell**
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest -v tests_local tests_reliability tests_quick tests_choices tests_projects tests_cli tests_prompts tests_gui
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 GitHub Actions tests Linux, macOS and Windows and builds native GUI and CLI packages. Tests use generated images and mocked model calls. See the [installation guide](docs/installation/README.md#build-from-source) for local builds and [release instructions](docs/installation/README.md#releases) for publishing.
