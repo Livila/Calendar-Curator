@@ -42,6 +42,8 @@ jobs:
       - name: Verify macOS bundle
         if: runner.os == 'macOS'
         run: python scripts/smoke_bundle.py "dist/Calendar Curator.app"
+      - name: Verify standalone CLI with generated HEIC
+        run: python scripts/smoke_bundle.py dist/CalendarCurator-CLI cli
       - run: python scripts/package_bundle.py
       - uses: actions/upload-artifact@v4
         with:
