@@ -12,13 +12,11 @@ platform = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
 prefix = f"CalendarCurator-{__version__}-{platform}"
 
 if sys.platform == "darwin":
-    for kind, app in (("Full", "Calendar Curator.app"), ("GUI", "Calendar Curator GUI.app")):
-        subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
-                        str(dist / app), str(dist / f"{prefix}-{kind}.zip")], check=True)
+    subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
+                    str(dist / "Calendar Curator.app"), str(dist / f"{prefix}-Full.zip")], check=True)
 else:
-    for kind, folder in (("Full", "CalendarCurator"), ("GUI", "CalendarCurator-GUI")):
-        shutil.make_archive(str(dist / f"{prefix}-{kind}"),
-                            "zip" if sys.platform == "win32" else "gztar", dist, folder)
+    shutil.make_archive(str(dist / f"{prefix}-Full"),
+                        "zip" if sys.platform == "win32" else "gztar", dist, "CalendarCurator")
 
 shutil.make_archive(str(dist / f"{prefix}-CLI"),
                     "zip" if sys.platform in ("win32", "darwin") else "gztar",
