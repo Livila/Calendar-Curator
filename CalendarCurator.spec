@@ -1,22 +1,30 @@
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
+
 root = Path(SPECPATH)
 datas, binaries, hidden = collect_all("pillow_heif")
-datas += [(str(root/"assets"/"calendar.png"), "assets"), (str(root/"assets"/"arrows"), "assets/arrows")]
+desktop_data = datas + [(str(root/"assets"/"calendar.png"), "assets"),
+                        (str(root/"assets"/"arrows"), "assets/arrows")]
 icon = str(root/"assets"/"calendar.ico") if sys.platform == "win32" else None
-common = dict(pathex=[str(root)], binaries=binaries, datas=datas, hiddenimports=hidden)
-a = Analysis([str(root/"app.py")], **common)
-b = Analysis([str(root/"worker.py")], **common)
-c = Analysis([str(root/"calendar_curator.py")], **common)
-gui = EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name="CalendarCurator",
+common = dict(pathex=[str(root)], binaries=binaries, hiddenimports=hidden)
+
+desktop = Analysis([str(root/"app.py")], datas=desktop_data, **common)
+worker = Analysis([str(root/"worker.py")], datas=datas, **common)
+command = Analysis([str(root/"calendar_curator.py")], datas=datas, **common)
+
+gui = EXE(PYZ(desktop.pure), desktop.scripts, [], exclude_binaries=True, name="CalendarCurator",
           console=False, icon=icon)
-worker = EXE(PYZ(b.pure), b.scripts, [], exclude_binaries=True, name="calendar-worker",
-             console=True, icon=icon)
-cli = EXE(PYZ(c.pure), c.scripts, [], exclude_binaries=True, name="calendar-curator",
+worker_exe = EXE(PYZ(worker.pure), worker.scripts, [], exclude_binaries=True, name="calendar-worker",
+                 console=True, icon=icon)
+cli = EXE(PYZ(command.pure), command.scripts, [], exclude_binaries=True, name="calendar-curator",
           console=True, icon=icon)
-bundle = COLLECT(gui, worker, cli, a.binaries, a.datas, b.binaries, b.datas,
-                 c.binaries, c.datas, name="CalendarCurator")
+
+# The desktop bundle shares its runtime with the CLI and the background worker.
+full = COLLECT(gui, worker_exe, cli, desktop.binaries, desktop.datas, worker.binaries,
+               worker.datas, command.binaries, command.datas, name="CalendarCurator")
+# The standalone CLI runs the worker in-process and only needs its own dependencies.
+cli_bundle = COLLECT(cli, command.binaries, command.datas, name="CalendarCurator-CLI")
 if sys.platform == "darwin":
-    app_bundle = BUNDLE(bundle, name="Calendar Curator.app",
+    app_bundle = BUNDLE(full, name="Calendar Curator.app",
                         bundle_identifier="org.calendarcurator.desktop")
