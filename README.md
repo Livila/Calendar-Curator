@@ -21,16 +21,16 @@ See the [installation and privacy guide](docs/installation/README.md) for Linux,
 
 [![Latest release](https://img.shields.io/github/v/release/Livila/Calendar-Curator?label=latest%20release)](https://github.com/Livila/Calendar-Curator/releases/latest)
 
-Download Calendar Curator 1.0.1 for your platform. The Full package includes the desktop GUI and CLI. The smaller CLI package is for terminal-only use.
+Download Calendar Curator 1.0.2 for your platform. The Full package includes the desktop GUI and CLI. The smaller CLI package is for terminal-only use.
 
 | Platform | Full | CLI |
 | --- | --- | --- |
-| Linux | [CalendarCurator-1.0.1-Linux-Full.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-Linux-Full.tar.gz) | [CalendarCurator-1.0.1-Linux-CLI.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-Linux-CLI.tar.gz) |
-| macOS | [CalendarCurator-1.0.1-macOS-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-macOS-Full.zip) | [CalendarCurator-1.0.1-macOS-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-macOS-CLI.zip) |
-| Windows | [CalendarCurator-1.0.1-Windows-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-Windows-Full.zip) | [CalendarCurator-1.0.1-Windows-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/CalendarCurator-1.0.1-Windows-CLI.zip) |
+| Linux | [CalendarCurator-1.0.2-Linux-Full.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Linux-Full.tar.gz) | [CalendarCurator-1.0.2-Linux-CLI.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Linux-CLI.tar.gz) |
+| macOS | [CalendarCurator-1.0.2-macOS-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-macOS-Full.zip) | [CalendarCurator-1.0.2-macOS-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-macOS-CLI.zip) |
+| Windows | [CalendarCurator-1.0.2-Windows-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Windows-Full.zip) | [CalendarCurator-1.0.2-Windows-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Windows-CLI.zip) |
 | Python | [Wheel and source package](https://github.com/Livila/Calendar-Curator/releases/latest) | — |
 
-Extract the archive and keep its contents together. Ollama and a local vision model are still required. See the [installation guide](docs/installation/README.md) for setup and platform notes. Release checksums are provided in [SHA256SUMS.txt](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.1/SHA256SUMS.txt).
+Extract the archive and keep its contents together. Ollama and a local vision model are still required. See the [installation guide](docs/installation/README.md) for setup and platform notes. Release checksums are provided in [SHA256SUMS.txt](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/SHA256SUMS.txt).
 
 ### Why are the downloads so big?
 
