@@ -9,6 +9,7 @@ A local-first photo selection tool that uses Ollama to curate memorable images f
 - Favorites, exclusions, duplicate hints and full-resolution exports
 - Project-specific prompts, settings and resumable analysis
 - Desktop interface and command-line tools
+- Photo formats include JPEG/JPG, PNG, WebP, HEIC/HEIF and TIFF/TIF
 
 ## Privacy
 
