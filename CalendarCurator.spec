@@ -24,7 +24,11 @@ cli = EXE(PYZ(command.pure), command.scripts, [], exclude_binaries=True, name="c
 full = COLLECT(gui, worker_exe, cli, desktop.binaries, desktop.datas, worker.binaries,
                worker.datas, command.binaries, command.datas, name="CalendarCurator")
 # The standalone CLI runs the worker in-process and only needs its own dependencies.
+desktop_bundle = COLLECT(gui, worker_exe, desktop.binaries, desktop.datas, worker.binaries,
+                         worker.datas, name="CalendarCurator-GUI")
 cli_bundle = COLLECT(cli, command.binaries, command.datas, name="CalendarCurator-CLI")
 if sys.platform == "darwin":
+    gui_app_bundle = BUNDLE(desktop_bundle, name="Calendar Curator GUI.app",
+                            bundle_identifier="org.calendarcurator.desktop.gui")
     app_bundle = BUNDLE(full, name="Calendar Curator.app",
                         bundle_identifier="org.calendarcurator.desktop")

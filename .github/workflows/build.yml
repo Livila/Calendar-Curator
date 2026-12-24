@@ -42,6 +42,12 @@ jobs:
       - name: Verify macOS bundle
         if: runner.os == 'macOS'
         run: python scripts/smoke_bundle.py "dist/Calendar Curator.app"
+      - name: Verify GUI worker with generated HEIC
+        if: runner.os != 'macOS'
+        run: python scripts/smoke_bundle.py dist/CalendarCurator-GUI gui
+      - name: Verify macOS GUI worker
+        if: runner.os == 'macOS'
+        run: python scripts/smoke_bundle.py "dist/Calendar Curator GUI.app" gui
       - name: Verify standalone CLI with generated HEIC
         run: python scripts/smoke_bundle.py dist/CalendarCurator-CLI cli
       - run: python scripts/package_bundle.py
