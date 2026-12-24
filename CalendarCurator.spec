@@ -1,4 +1,5 @@
 import sys
+import re
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
@@ -12,6 +13,33 @@ common = dict(pathex=[str(root)], binaries=binaries, hiddenimports=hidden)
 desktop = Analysis([str(root/"app.py")], datas=desktop_data, **common)
 worker = Analysis([str(root/"worker.py")], datas=datas, **common)
 command = Analysis([str(root/"calendar_curator.py")], datas=datas, **common)
+
+# The desktop uses Qt Widgets, Core and Gui. It does not use PDF, QML,
+# Qt Quick or the virtual keyboard. Their plugins otherwise pull in those
+# runtimes through PyInstaller's Qt plugin collection.
+unused_qt_runtime = re.compile(
+    r"^(?:lib)?Qt(?:6)?(?:Pdf|Qml|Quick|VirtualKeyboard)[a-z0-9_]*(?:\.|$)",
+    re.IGNORECASE,
+)
+
+def keep_qt_component(entry):
+    destination = entry[0].replace(chr(92), "/")
+    parts = destination.split("/")
+    lowered = destination.lower()
+    if any(unused_qt_runtime.match(part) for part in parts):
+        return False
+    if "pyside6/" in lowered and any(part.lower() in ("translations", "qml", "qmltooling") for part in parts):
+        return False
+    if "pyside6/" in lowered and any(
+        part.lower().startswith(("qpdf.", "libqpdf.", "qtvirtualkeyboardplugin.", "libqtvirtualkeyboardplugin."))
+        for part in parts
+    ):
+        return False
+    return True
+
+for analysis in (desktop, worker, command):
+    analysis.binaries = [entry for entry in analysis.binaries if keep_qt_component(entry)]
+    analysis.datas = [entry for entry in analysis.datas if keep_qt_component(entry)]
 
 gui = EXE(PYZ(desktop.pure), desktop.scripts, [], exclude_binaries=True, name="CalendarCurator",
           console=False, icon=icon)
