@@ -174,6 +174,36 @@ A version increase on `main` starts a release. Make the bump the last change whe
 
 After the builds pass, the workflow tags the tested commit (for example `v1.0.4`) and publishes **Calendar Curator 1.0.4** with generated notes. It checks all six native archives, both Python packages and `SHA256SUMS.txt` before updating the README on `main`. The tagged source retains the previous download links. The follow-up README commit keeps downloads working while builds are in progress.
 
+### Verify a download
+
+For new releases, GitHub Actions signs a build record (an [artifact attestation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)) covering the six native archives, both Python packages and `SHA256SUMS.txt`. Publication stops if signing fails. Earlier releases through 1.0.4 predate this check.
+
+For historical downloads, compare the file with the checksum published for that release. A match confirms consistency with the manifest. It cannot establish which commit produced the file. Some commit IDs changed when SSH signatures were added to the history. Signing a commit later cannot authenticate an earlier build, even when the source files match.
+
+To check a download against the tagged commit, install the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) and put the download in your local repository root. Replace the example version and filename as needed.
+
+**Linux, macOS or Git Bash**
+
+```bash
+git fetch --tags origin &&
+sha=$(git rev-parse --verify 'v1.0.5^{commit}') &&
+gh attestation verify ./CalendarCurator-1.0.5-Linux-Full.tar.gz --repo Livila/Calendar-Curator --source-digest "$sha" --signer-workflow Livila/Calendar-Curator/.github/workflows/release.yml
+```
+
+**Windows PowerShell**
+
+```powershell
+git fetch --tags origin
+if ($LASTEXITCODE -ne 0) { throw "Could not fetch tags" }
+$sha = git rev-parse --verify 'v1.0.5^{commit}'
+if ($LASTEXITCODE -ne 0) { throw "Could not resolve release tag" }
+gh attestation verify ./CalendarCurator-1.0.5-Windows-Full.zip --repo Livila/Calendar-Curator --source-digest "$sha" --signer-workflow Livila/Calendar-Curator/.github/workflows/release.yml
+```
+
+Check for successful verification before opening the file. Repeat with the manifest filename to authenticate the checksum list. GitHub's automatically generated source archives are outside this check.
+
+Automatic tags are unsigned and the workflow never moves them. To check a source commit separately, use `git verify-commit "$sha"` with a trusted SSH public key configured in `gpg.ssh.allowedSignersFile`. Build attestations do not provide Windows or macOS code signing.
+
 ### Repository permissions
 
 The workflow uses GitHub's built-in token. Repository rules must permit the release job to create version tags and publish releases. The downloads job tries to push a README-only commit to `main`. If that push is blocked and the branch has not advanced, it tries to open a pull request.
