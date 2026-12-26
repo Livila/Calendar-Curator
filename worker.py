@@ -14,7 +14,8 @@ import sqlite3
 import os
 import sys
 import time
-from quick_review import quality_score
+from quick_review import score_gray
+from tempfile import NamedTemporaryFile
 from datetime import datetime
 from pathlib import Path
 from PIL import Image, ImageOps
@@ -105,7 +106,11 @@ def emit(**event):
     print(json.dumps(event), flush=True)
 
 def fingerprint(image):
-    small = ImageOps.exif_transpose(image).convert("L").resize((9, 8))
+    return _fingerprint_gray(ImageOps.exif_transpose(image).convert("L"))
+
+
+def _fingerprint_gray(gray):
+    small = gray.resize((9, 8))
     pixels = small.tobytes()
     value = 0
     for y in range(8):
@@ -188,34 +193,6 @@ def image_date(image, path):
             pass
     return datetime.fromtimestamp(path.stat().st_mtime), "Modified"
 
-def quick_review(folder, year, model=DEFAULT_MODEL):
-    # Scan first so dates, thumbnails and file signatures are available.
-    run(folder, year, "scan", model)
-    root = project_store.local_path(folder)
-    db = connect()
-    rows = db.execute("SELECT path,stamp FROM photos WHERE missing=0 AND month LIKE ? AND choice != -1 AND quick_score IS NULL",
-                      (str(year) + "-%",)).fetchall()
-    rows = [(Path(p), sig) for p, sig in rows if project_store.photo_path(p).is_relative_to(root) and Path(p).resolve().is_relative_to(root) and Path(p).is_file()
-            and stamp(Path(p)) == sig]
-    emit(phase="count", processed=0, failed=0, total=len(rows), remaining=len(rows), percent=0,
-         pending=len(rows), pass_type="quick")
-    failed = 0
-    for i, (path, sig) in enumerate(rows, 1):
-        try:
-            started = time.monotonic()
-            with Image.open(path) as image:
-                score = quality_score(image)
-            db.execute("UPDATE photos SET quick_score=? WHERE path=? AND stamp=?", (score,str(path),sig))
-            db.commit()
-            emit(phase="quick_analyzed", seconds=time.monotonic()-started)
-        except Exception as exc:
-            failed += 1
-            emit(error=f"Quick review failed: {path.name}: {exc}")
-        emit(phase="count", processed=i-failed, failed=failed, total=len(rows),
-             remaining=len(rows)-i, percent=round(100*i/len(rows)),
-             pending=len(rows)-i, pass_type="quick")
-    db.close()
-    emit(phase="quick_finished")
 
 class CachedPhoto(NamedTuple):
     stamp: str
@@ -235,6 +212,12 @@ class Candidate(NamedTuple):
     cached: CachedPhoto | None
     choice: int
 
+    def complete(self):
+        return bool(self.cached and self.cached.fingerprint and self.cached.capture_date)
+
+    def needs_quick(self):
+        return self.choice != -1 and (not self.cached or self.cached.quick_score is None)
+
     def needs_analysis(self, model):
         return not (self.cached and self.cached.score is not None
                     and matches_model(self.cached.model, model))
@@ -248,6 +231,7 @@ def photo_files(root):
     # Prune the project directory before walking its thumbnail cache. Do not follow
     # symlinks or redirected directories (including Windows directory junctions).
     project = DATA.resolve()
+
     def report(error):
         emit(error=f"Cannot scan folder: {error}")
 
@@ -295,7 +279,8 @@ def inventory(db, root, year, mode):
                 if cached:
                     if not cached.month.startswith(f"{year}-"):
                         continue
-                else:
+                elif mode == "analyze":
+                    # Ranked analysis needs year membership before limiting candidates.
                     with Image.open(path) as image:
                         if image_date(image, path)[0].year != year:
                             continue
@@ -322,130 +307,236 @@ def analysis_queue(candidates, limit):
     return sorted(favorites, key=Candidate.rank)
 
 
-def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
-    if mode == "quick":
-        return quick_review(folder, year, model)
-    quick_limit = int(quick_limit)
+def _open_original(item):
+    path = item.path
+    if path.is_symlink() or path.resolve() != path or stamp(path) != item.signature:
+        raise ValueError("Photo changed during processing. Rescan to update.")
+    return Image.open(path)
+
+
+def _save_thumbnail(image, thumb):
+    image.thumbnail((240, 180))
+    # A stopped worker must never leave a partial JPEG at a valid cache key.
+    handle = NamedTemporaryFile(dir=thumb.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            image.convert("RGB").save(handle, "JPEG", quality=82)
+        temp.replace(thumb)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _metadata(item, image, captured, origin, thumb, score_quick):
+    """Reuse the same oriented pixels for thumbnail, dHash and quick review."""
+    cached = item.cached
+    fp = cached.fingerprint if cached else None
+    quick = cached.quick_score if cached else None
+    needs_thumb = not thumb.is_file()
+    if not fp or score_quick or needs_thumb:
+        oriented = ImageOps.exif_transpose(image)
+        if not fp or score_quick:
+            gray = oriented.convert("L")
+            if not fp:
+                fp = _fingerprint_gray(gray)
+            if score_quick:
+                quick = score_gray(gray)
+        if needs_thumb:
+            _save_thumbnail(oriented, thumb)
+    if cached and cached.capture_date and cached.fingerprint and not score_quick and not cached.missing:
+        return None
+    return (str(item.path), item.signature, captured.strftime("%Y-%m"), origin,
+            captured.date().isoformat(), fp, quick)
+
+
+def _save_metadata(db, rows):
+    if not rows:
+        return
+    # Keep manual choices, and invalidate derived scores only on a changed file.
+    with db:
+        db.executemany("""
+            INSERT INTO photos(path,stamp,month,date_source,capture_date,fingerprint,quick_score)
+            VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month,
+                date_source=excluded.date_source, capture_date=excluded.capture_date,
+                fingerprint=excluded.fingerprint, quick_score=excluded.quick_score, missing=0,
+                score=CASE WHEN photos.stamp=excluded.stamp THEN photos.score END,
+                description=CASE WHEN photos.stamp=excluded.stamp THEN photos.description END,
+                reason=CASE WHEN photos.stamp=excluded.stamp THEN photos.reason END,
+                model=CASE WHEN photos.stamp=excluded.stamp THEN photos.model END
+        """, rows)
+
+
+def _reconcile(db, root, year, available):
+    # Reconcile only the completed scan's folder and year. Keep decisions for returning files.
+    changes = []
+    unavailable = 0
+    for key, missing in db.execute("SELECT path,missing FROM photos WHERE month BETWEEN ? AND ?",
+                                   (f"{year}-01", f"{year}-12")):
+        if not Path(key).is_relative_to(root):
+            continue
+        absent = int(key not in available)
+        unavailable += absent
+        if absent != missing:
+            changes.append((absent, key))
+    if changes:
+        with db:
+            db.executemany("UPDATE photos SET missing=? WHERE path=?", changes)
+    if unavailable:
+        emit(unavailable=unavailable)
+
+
+def progress_text(event):
+    """Show file checks separately from year matches when dates are still being read."""
+    total, remaining = event["total"], event["remaining"]
+    outside = event.get("outside", 0)
+    if outside:
+        message = f"Checked {total - remaining}/{total} \u00b7 Other years {outside}"
+    else:
+        message = f"Processed {event['processed']}/{total}"
+    if event.get("failed"):
+        message += f" \u00b7 Failed {event['failed']}"
+    return message + f" \u00b7 Remaining {remaining} \u00b7 {event['percent']}%"
+
+
+def _scan(db, root, year, candidates, quick):
+    items = list(candidates)
+    total = len(items)
+    pending = sum(item.needs_quick() for item in items) if quick else None
+    available = set()
+    rows = []
+    timings = []
+    failed = outside = 0
+
+    def checkpoint(checked):
+        # Do not hold a SQLite writer lock while decoding photos. Only report
+        # completed progress after the corresponding scores have been committed.
+        _save_metadata(db, rows)
+        rows.clear()
+        for seconds in timings:
+            emit(phase="quick_analyzed", seconds=seconds)
+        timings.clear()
+        emit(phase="count", processed=checked-failed-outside, failed=failed, outside=outside,
+             total=total, remaining=total-checked, percent=round(100*checked/total) if total else 100,
+             pending=pending, pass_type="quick" if quick else "scan")
+
+    checkpoint(0)
+    last_flush = time.monotonic()
+    for checked, item in enumerate(items, 1):
+        started = time.monotonic()
+        score_quick = quick and item.needs_quick()
+        if score_quick:
+            pending -= 1
+        thumb = _thumbnail_file(item.path, item.signature)
+        try:
+            if not score_quick and item.complete() and thumb.is_file():
+                available.add(str(item.path))
+            else:
+                with _open_original(item) as image:
+                    captured, origin = image_date(image, item.path)
+                    if captured.year != year:
+                        outside += 1
+                    else:
+                        row = _metadata(item, image, captured, origin, thumb, score_quick)
+                        if row:
+                            rows.append(row)
+                        available.add(str(item.path))
+                        if score_quick:
+                            timings.append(time.monotonic() - started)
+        except Exception as exc:
+            failed += 1
+            emit(error=f"Cannot scan {item.path.name}: {exc}")
+        if checked == total or checked % 32 == 0 or time.monotonic() - last_flush >= 0.25:
+            checkpoint(checked)
+            last_flush = time.monotonic()
+    _reconcile(db, root, year, available)
+    if quick:
+        emit(phase="quick_finished")
+
+
+def _analyze_photo(db, item, year, model, cache_model):
+    key = str(item.path)
+    thumb = _thumbnail_file(item.path, item.signature)
+    needs_analysis = item.needs_analysis(model)
+    if not needs_analysis and item.complete() and thumb.is_file():
+        if item.cached.missing:
+            with db:
+                db.execute("UPDATE photos SET missing=0 WHERE path=?", (key,))
+        return
+    with _open_original(item) as image:
+        if not item.complete() or item.cached.missing or not thumb.is_file():
+            captured, origin = image_date(image, item.path)
+            if captured.year != year:
+                return
+            row = _metadata(item, image, captured, origin, thumb, False)
+            if row:
+                _save_metadata(db, [row])
+        if not needs_analysis:
+            return
+        emit(phase="analyzing", file=item.path.name)
+        started = time.monotonic()
+        image.thumbnail((1400, 1400))
+        preview = ImageOps.exif_transpose(image)
+    score, desc, reason = local_score(preview, model)
+    with db:
+        db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=? AND stamp=?",
+                   (score, desc, reason, cache_model, key, item.signature))
+    emit(phase="analyzed", seconds=time.monotonic()-started)
+    emit(progress=key)
+
+
+def _analyze(db, year, candidates, model, quick_limit):
+    try:
+        paths = analysis_queue(candidates, quick_limit)
+    except ValueError as exc:
+        emit(error=str(exc))
+        return
     cache_model = model + "|" + prompts.version(prompts.read(DATA))
+    total = len(paths)
+    pending = sum(item.needs_analysis(model) for item in paths)
+    emit(phase="count", processed=0, total=total, remaining=total,
+         percent=0 if total else 100, pending=pending)
+    failed = 0
+    last_flush = time.monotonic()
+    for handled, item in enumerate(paths, 1):
+        try:
+            _analyze_photo(db, item, year, model, cache_model)
+        except TimeoutError:
+            emit(error=f"Local Ollama request timed out after {INFERENCE_TIMEOUT}s. Analysis stopped; completed results are saved. Check Ollama and resume.")
+            return
+        except ConnectionError as exc:
+            emit(error="Local Ollama connection failed. Analysis stopped; check Ollama and resume. " + str(exc))
+            return
+        except Exception as exc:
+            failed += 1
+            emit(error=f"{item.path}: {exc}")
+        if (handled == total or item.needs_analysis(model) or handled % 32 == 0
+                or time.monotonic() - last_flush >= 0.25):
+            emit(phase="count", processed=handled-failed, failed=failed, total=total,
+                 remaining=total-handled, percent=round(100*handled/total), pending=pending)
+            last_flush = time.monotonic()
+
+
+def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
+    year = int(year)
+    root = project_store.local_path(folder)
+    if not root.is_dir():
+        raise ValueError("Choose an existing photo folder.")
     if mode == "analyze":
         try:
             verify_local_model(model)
-        except Exception as e:
-            print(json.dumps({"error":"Local model check failed: "+str(e)}), flush=True)
+        except Exception as exc:
+            emit(error=f"Local model check failed: {exc}")
             return
-    root = project_store.local_path(folder)
-    with closing(connect()) as db:
-        _process(db, root, int(year), mode, model, quick_limit, cache_model)
-
-
-def _process(db, root, year, mode, model, quick_limit, cache_model):
     emit(phase="counting")
-    candidates = inventory(db, root, year, mode)
-    pending = None
-    if mode == "analyze":
-        try:
-            paths = analysis_queue(candidates, quick_limit)
-        except ValueError as exc:
-            emit(error=str(exc))
-            return
-        pending = sum(item.needs_analysis(model) for item in paths)
-    else:
-        paths = list(candidates)
-    (DATA / "thumbnails").mkdir(exist_ok=True)
-    available = set()
-    total = len(paths)
-    emit(phase="count", processed=0, total=total, remaining=total, percent=0,
-         pending=pending)
-    processed = failed = 0
-    for item in paths:
-        path, sig, old, choice = item
-        failure = False
-        try:
-            key = str(path)
-            thumb = _thumbnail_file(path, sig)
-            complete = old and old.fingerprint and old.capture_date
-            needs_analysis = mode == "analyze" and item.needs_analysis(model)
-            if old and old.missing and mode == "analyze":
-                with db:
-                    db.execute("UPDATE photos SET missing=0 WHERE path=?", (key,))
-            if complete and not needs_analysis and thumb.is_file():
-                available.add(key)
-                continue
-            if path.is_symlink() or path.resolve() != path or stamp(path) != sig:
-                raise ValueError("Photo changed during processing. Rescan to update.")
-            with Image.open(path) as im:
-                date, origin = image_date(im, path)
-                if date.year != int(year):
-                    continue
-                month = date.strftime("%Y-%m")
-                if not thumb.exists():
-                    small = ImageOps.exif_transpose(im)
-                    small.thumbnail((240,180))
-                    small.convert("RGB").save(thumb, "JPEG", quality=82)
-                if old and not complete:
-                    db.execute("UPDATE photos SET capture_date=?, fingerprint=? WHERE path=?",
-                               (date.date().isoformat(), old.fingerprint or fingerprint(im), key))
-                elif not old:
-                    # Manual choices belong to the path. Only derived data goes stale.
-                    db.execute("""
-                        INSERT INTO photos(path,stamp,month,date_source,capture_date,fingerprint)
-                        VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month,
-                            date_source=excluded.date_source, capture_date=excluded.capture_date,
-                            fingerprint=excluded.fingerprint, score=NULL, description=NULL,
-                            reason=NULL, model=NULL, quick_score=NULL
-                    """, (key, sig, month, origin, date.date().isoformat(), fingerprint(im)))
-                db.commit()
-                available.add(key)
-                if not needs_analysis:
-                    continue
-                if mode == "analyze":
-                    emit(phase="analyzing", file=path.name)
-                    started = time.monotonic()
-                    im.thumbnail((1400,1400))
-                    preview = ImageOps.exif_transpose(im)
-                    score, desc, reason = local_score(preview, model)
-                    db.execute("UPDATE photos SET score=?,description=?,reason=?,model=? WHERE path=?", (score,desc,reason,cache_model,key))
-                    db.commit()
-                    emit(phase="analyzed", seconds=round(time.monotonic()-started, 1))
-            print(json.dumps({"progress":str(path)}), flush=True)
-        except TimeoutError:
-            failure = True
-            emit(error=f"Local Ollama request timed out after {INFERENCE_TIMEOUT}s. Analysis stopped; completed results are saved. Check Ollama and resume.")
-            return
-        except ConnectionError as e:
-            failure = True
-            emit(error="Local Ollama connection failed. Analysis stopped; check Ollama and resume. " + str(e))
-            return
-        except (OSError, RuntimeError) as e:
-            failure = True
-            print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
-        except Exception as e:
-            failure = True
-            print(json.dumps({"error":str(path)+": "+str(e)}), flush=True)
-        finally:
-            if failure: failed += 1
-            else: processed += 1
-            handled = processed + failed
-            emit(phase="count", processed=processed, failed=failed, total=total,
-                 remaining=total-handled, percent=round(100*handled/total) if total else 0)
-    if mode == "scan":
-        # Reconcile only the completed scan's folder and year. Keep decisions for returning files.
-        changes = []
-        unavailable = 0
-        for key, missing in db.execute("SELECT path,missing FROM photos WHERE month LIKE ?",
-                                       (f"{year}-%",)):
-            if not Path(key).is_relative_to(root):
-                continue
-            absent = int(key not in available)
-            unavailable += absent
-            if absent != missing:
-                changes.append((absent, key))
-        if changes:
-            with db:
-                db.executemany("UPDATE photos SET missing=? WHERE path=?", changes)
-        if unavailable:
-            emit(unavailable=unavailable)
+    with closing(connect()) as db:
+        (DATA / "thumbnails").mkdir(exist_ok=True)
+        candidates = inventory(db, root, year, mode)
+        if mode == "analyze":
+            _analyze(db, year, candidates, model, int(quick_limit))
+        else:
+            _scan(db, root, year, candidates, mode == "quick")
+
 
 def list_models():
     try:

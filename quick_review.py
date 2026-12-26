@@ -2,7 +2,11 @@ from PIL import ImageFilter, ImageOps, ImageStat
 
 def quality_score(image):
     """Fast technical heuristic. Higher is better, on a 0–10 scale."""
-    gray = ImageOps.exif_transpose(image).convert("L")
+    return score_gray(ImageOps.exif_transpose(image).convert("L"))
+
+
+def score_gray(gray):
+    """Score an oriented grayscale image, reducing it in place."""
     gray.thumbnail((256, 256))
     if min(gray.size) < 3:
         return 0.0
