@@ -13,7 +13,7 @@ A local-first photo selection tool that uses Ollama to curate memorable images f
 
 ## Privacy
 
-Photo processing uses the local Ollama endpoint at `127.0.0.1:11434`. Calendar Curator has no photo upload feature. Disable Ollama cloud features before analysis and use a trusted local server. For strict offline use, disconnect networking after installing dependencies and the model.
+Photo processing uses the local Ollama endpoint at `127.0.0.1:11434`. Calendar Curator has no photo upload feature. It checks local model metadata before each image request, including comparisons and prompt tests. Disable Ollama cloud features before analysis and use a trusted local server. For strict offline use, disconnect networking after installing dependencies and the model.
 
 See the [installation and privacy guide](docs/installation/README.md) for Linux, macOS and Windows instructions.
 
@@ -21,16 +21,16 @@ See the [installation and privacy guide](docs/installation/README.md) for Linux,
 
 [![Latest release](https://img.shields.io/github/v/release/Livila/Calendar-Curator?label=latest%20release)](https://github.com/Livila/Calendar-Curator/releases/latest)
 
-Download Calendar Curator 1.0.2 for your platform. The Full package includes the desktop GUI and CLI. The smaller CLI package is for terminal-only use.
+Download Calendar Curator 1.0.3 for your platform. The Full package includes the desktop GUI and CLI. The smaller CLI package is for terminal-only use.
 
 | Platform | Full | CLI |
 | --- | --- | --- |
-| Linux | [CalendarCurator-1.0.2-Linux-Full.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Linux-Full.tar.gz) | [CalendarCurator-1.0.2-Linux-CLI.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Linux-CLI.tar.gz) |
-| macOS | [CalendarCurator-1.0.2-macOS-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-macOS-Full.zip) | [CalendarCurator-1.0.2-macOS-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-macOS-CLI.zip) |
-| Windows | [CalendarCurator-1.0.2-Windows-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Windows-Full.zip) | [CalendarCurator-1.0.2-Windows-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/CalendarCurator-1.0.2-Windows-CLI.zip) |
+| Linux | [CalendarCurator-1.0.3-Linux-Full.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-Linux-Full.tar.gz) | [CalendarCurator-1.0.3-Linux-CLI.tar.gz](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-Linux-CLI.tar.gz) |
+| macOS | [CalendarCurator-1.0.3-macOS-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-macOS-Full.zip) | [CalendarCurator-1.0.3-macOS-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-macOS-CLI.zip) |
+| Windows | [CalendarCurator-1.0.3-Windows-Full.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-Windows-Full.zip) | [CalendarCurator-1.0.3-Windows-CLI.zip](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/CalendarCurator-1.0.3-Windows-CLI.zip) |
 | Python | [Wheel and source package](https://github.com/Livila/Calendar-Curator/releases/latest) | — |
 
-Extract the archive and keep its contents together. Ollama and a local vision model are still required. See the [installation guide](docs/installation/README.md) for setup and platform notes. Release checksums are provided in [SHA256SUMS.txt](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.2/SHA256SUMS.txt).
+Extract the archive and keep its contents together. Ollama and a local vision model are still required. See the [installation guide](docs/installation/README.md) for setup and platform notes. Release checksums are provided in [SHA256SUMS.txt](https://github.com/Livila/Calendar-Curator/releases/download/v1.0.3/SHA256SUMS.txt).
 
 ### Why are the downloads so big?
 
@@ -79,7 +79,9 @@ See the [full setup guide](docs/installation/README.md) for prerequisites, cloud
 
 Choose **Settings → Appearance → System, Light, or Dark** to change the desktop colors. System follows the operating system by default. The choice is saved locally across projects.
 
-Original photos remain in place. Projects save results and settings locally. Use **Project** to switch projects, **Settings** to edit the analysis prompt, **Review** to compare selected photos, and **Help** for the in-app guide.
+A completed scan hides unavailable originals for the scanned folder and year. Favorites and exclusions stay attached to their file paths. Rescan after files change or return. Export skips missing or changed originals and reports the count.
+
+Original photos remain in place. Projects save results and settings locally. See [projects and upgrades](docs/installation/README.md#projects-and-upgrades) for storage locations, database backups and recovery. Use **Project** to switch projects, **Settings** to edit the analysis prompt, **Review** to compare selected photos, and **Help** for the in-app guide.
 
 ### Command line
 
