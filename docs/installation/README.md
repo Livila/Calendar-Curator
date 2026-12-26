@@ -163,11 +163,26 @@ Build on the target operating system. Packages are written to `dist`. Back up an
 
 ## Releases
 
-Calendar Curator uses major, minor and patch version numbers. The current version lives in `app_version.py` and is shared by the Python package, desktop About dialog, CLI and release archives.
+A version increase on `main` starts a release. Make the bump the last change when a release is ready. The version in `app_version.py` is shared by the desktop app, CLI, Python packages and native archives.
 
-Before publishing, update `__version__`, run the tests and commit the change. Create a tag matching the version exactly, for example `v1.0.0`. The release workflow checks the tag against the version before building. Tags and commits are published only when you push them.
+### Publish a version
 
-To check the version locally, run `python -m app_version` or `python -m app_version --check-tag v1.0.0`. The CLI also supports `--version`.
+1. Set `__version__` to a higher `major.minor.patch` value, for example `"1.0.4"`. Leave the README download links alone.
+2. Run the [offline tests](../../README.md#development-and-builds). Check the version with `python -m app_version` or `py -m app_version` on Windows.
+3. Commit the change and push or merge it to `main`. Review tracked files and Git author metadata before pushing. Keep photos and project databases outside the repository.
+4. Follow **Actions → Build and release**. Ordinary pushes run the tests and native builds. A version increase also builds and verifies the Python wheel and source distribution.
 
+After the builds pass, the workflow tags the tested commit (for example `v1.0.4`) and publishes **Calendar Curator 1.0.4** with generated notes. It checks all six native archives, both Python packages and `SHA256SUMS.txt` before updating the README on `main`. The tagged source retains the previous download links. The follow-up README commit keeps downloads working while builds are in progress.
 
-A pushed tag matching `v*` triggers the release workflow. It runs tests and native builds, then publishes archives and SHA-256 checksums. Review tracked files and Git author metadata before pushing. Keep photos and project databases outside the repository.
+### Repository permissions
+
+The workflow uses GitHub's built-in token. Repository rules must permit the release job to create version tags and publish releases. The downloads job tries to push a README-only commit to `main`. If that push is blocked and the branch has not advanced, it tries to open a pull request.
+
+For protected branches, set the Actions repository variable `RELEASE_README_PR` to `true` to go straight to a pull request. Allow Actions to create pull requests under **Settings → Actions → General → Workflow permissions** if permitted by your repository policy. Review and merge the pull request to finish the update. The workflow never approves it. See [GitHub's Actions permission settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#preventing-github-actions-from-creating-or-approving-pull-requests).
+
+### Retry or repair a release
+
+- **Build failed before tagging** — Rerun the failed jobs. If a fix requires another commit with the same version, push the fix, then select **Actions → Build and release → Run workflow** on `main`. This is a publishing action. For a build without publication use **Build packages**.
+- **Tag already exists** — Rerun the original release on the tagged commit. A matching manually pushed `v*` tag on a commit from `main` also triggers the release workflow. Existing tags are never moved. If the code needs to change after tagging, use a higher version.
+- **Partial upload** — Inspect the release and its assets. The workflow stops on a draft, prerelease or incomplete release. Resolve the incomplete release before retrying. It never replaces existing assets.
+- **README update failed** — Fix permissions or formatting and rerun the downloads job. A manual run on `main` can also repair the links for an already published version after verifying its tag and assets. For a local repair after publication, run `python -m scripts.update_readme`, then `python -m scripts.update_readme --check` and review `git diff -- README.md` before committing.
