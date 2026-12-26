@@ -157,3 +157,31 @@ with tempfile.TemporaryDirectory() as t:
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
         subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60)
+
+    def test_close_with_active_preview_and_thumbnail(self):
+        code = """import time
+from threading import Event
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+import app, gallery_images
+q = QApplication([])
+w = app.Window()
+w.show()
+started = Event()
+def delayed(*args):
+    started.set()
+    time.sleep(.25)
+    raise OSError("closed while loading")
+gallery_images.decode = delayed
+for queue in (w.previews, w.thumbnails):
+    queue.replace([gallery_images.Photo("photo.jpg", "stamp", w.project_dir)])
+assert started.wait(5)
+QTimer.singleShot(0, w.close)
+q.exec()
+"""
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", CALENDAR_CURATOR_HOME=root)
+            env.pop("CALENDAR_CURATOR_DATA", None)
+            proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
+                                  timeout=30, check=True)
+            self.assertNotIn(b"Traceback", proc.stderr, proc.stderr)

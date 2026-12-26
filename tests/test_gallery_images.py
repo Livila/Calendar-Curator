@@ -108,3 +108,54 @@ class GalleryImageTests(unittest.TestCase):
             self.wait(lambda: self.results)
             self.assertEqual(decode.call_count, 1)
         self.assertEqual(self.results[0][0], photos[-1])
+
+    def test_close_rejects_late_results_and_frees_cache(self):
+        image = QImage(10, 10, QImage.Format_RGB32)
+        self.queue.cache.put("initial", image)
+        entered, release, done = Event(), Event(), Event()
+
+        def blocked(*args):
+            entered.set()
+            release.wait(5)
+            done.set()
+            return image
+
+        with patch.object(images, "decode", blocked):
+            self.queue.replace([self.photo(), self.photo("pending.jpg")])
+            try:
+                self.wait(entered.is_set)
+                self.queue.close()
+                self.assertFalse(done.is_set())
+            finally:
+                release.set()
+            self.wait(done.is_set)
+        self.qt.processEvents()
+        self.assertFalse(self.results)
+        self.assertEqual(self.queue.cache.used, 0)
+
+    def test_heic_and_jpeg_orientation(self):
+        for name in ("image.heic", "image.jpg"):
+            with self.subTest(name=name):
+                path = self.root / name
+                image = Image.new("RGB", (81, 60), "green")
+                exif = Image.Exif()
+                exif[274] = 6
+                image.save(path, exif=exif.tobytes())
+                key = images.Photo(str(path), worker.stamp(path), self.root)
+                self.results.clear()
+                self.queue.replace([key])
+                self.wait(lambda: self.results)
+                _, result, error = self.results[0]
+                self.assertFalse(error)
+                self.assertEqual((result.width(), result.height()), (60, 81))
+
+    def test_reject_network_and_linked_paths_before_opening(self):
+        local = self.photo()
+        network = images.Photo("//example.invalid/share/photo.jpg", "1", self.root)
+        with patch.object(images.Image, "open") as opener:
+            with self.assertRaises(ValueError):
+                images.decode(network, Event())
+            with patch.object(images.project_store, "local_path", return_value=self.root / "other.jpg"):
+                with self.assertRaises(ValueError):
+                    images.decode(local, Event())
+            opener.assert_not_called()

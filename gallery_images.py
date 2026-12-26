@@ -2,10 +2,10 @@
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QImage
 
 import project_store
@@ -89,6 +89,21 @@ class ImageCache:
 class _Results(QObject):
     finished = Signal(object, object, object, str)
 
+    def __init__(self):
+        super().__init__()
+        self._lock = Lock()
+        self._stopped = False
+
+    def send(self, *args):
+        # Serialize just the queued signal with teardown, never the decode itself.
+        with self._lock:
+            if not self._stopped:
+                self.finished.emit(*args)
+
+    def stop(self):
+        with self._lock:
+            self._stopped = True
+
 
 class _Load(QRunnable):
     def __init__(self, photo, cancelled, results, cached):
@@ -111,7 +126,7 @@ class _Load(QRunnable):
             error = "Could not read the original. Check the file and rescan the folder."
         except Exception as exc:
             error = str(exc) or "Could not read the image."
-        self.results.finished.emit(self.cancelled, self.photo, image, error)
+        self.results.send(self.cancelled, self.photo, image, error)
 
 
 class ImageQueue(QObject):
@@ -132,6 +147,7 @@ class ImageQueue(QObject):
         # A running task retains this independent sender even after the window closes.
         self._results = _Results()
         self._results.finished.connect(self._finished, Qt.QueuedConnection)
+        QCoreApplication.instance().aboutToQuit.connect(self.close)
 
     def replace(self, photos=(), *, prefetch=False, delay=0):
         if self._closed:
@@ -164,7 +180,9 @@ class ImageQueue(QObject):
                 self.ready.emit(photo, image, error)
         self._start()
 
+    @Slot()
     def close(self):
+        self._results.stop()
         self._delay.stop()
         self._closed = True
         self._cancelled.set()

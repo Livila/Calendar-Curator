@@ -201,3 +201,41 @@ class ReviewRegressionTests(unittest.TestCase):
             capture_output=True, check=True, timeout=30)
         self.assertIn(b"Remaining 0", result.stdout)
         self.assertNotIn(b"Average", result.stdout)  # No new scoring events.
+
+    def test_project_switch_discards_in_flight_preview(self):
+        import time
+        from threading import Event
+        import gallery_images
+
+        other = app.project_store.initialize(self.root / "other")
+        entered, release = Event(), Event()
+        decode = gallery_images.decode
+
+        def slow_preview(photo, cancelled, cached):
+            result = decode(photo, cancelled, cached)
+            if not photo.thumbnail:
+                entered.set()
+                release.wait(5)
+            return result
+
+        def wait(predicate):
+            deadline = time.monotonic() + 8
+            while not predicate():
+                self.assertLess(time.monotonic(), deadline)
+                self.qt.processEvents()
+                time.sleep(.005)
+
+        w = self.window
+        with patch.object(gallery_images, "decode", slow_preview):
+            try:
+                w.reload()
+                wait(entered.is_set)
+                w.switch_project(other)
+                self.assertEqual(w.project_dir, other)
+                self.assertEqual(w.list.count(), 0)
+            finally:
+                release.set()
+            wait(lambda: not w.previews._active and not w.thumbnails._active)
+        self.assertTrue(w.photo.source.isNull())
+        self.assertEqual(w.previews.cache.used, 0)
+        self.assertEqual(w.thumbnails.cache.used, 0)

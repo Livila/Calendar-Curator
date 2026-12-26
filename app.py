@@ -348,7 +348,6 @@ class Window(QWidget):
         preview_layout.addWidget(self.photo, 1)
         self.photo_title = QLabel("Photo preview")
         self.photo_title.setTextFormat(Qt.PlainText)
-        self.photo_title.setTextFormat(Qt.PlainText)
         self.photo_title.setObjectName("section")
         self.photo_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         preview_layout.addWidget(self.photo_title)
