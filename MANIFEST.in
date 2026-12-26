@@ -2,3 +2,4 @@ include scripts/check_privacy.py
 include tests/__init__.py
 include docs/installation/README.md
 include scripts/update_readme.py
+include scripts/release_plan.py
