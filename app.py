@@ -290,7 +290,7 @@ class Window(QWidget):
         self.list.setMovement(QListWidget.Static)
         self.list.setIconSize(QSize(150, 110))
         self.list.setWordWrap(True)
-        self.thumbnails = ImageQueue(self)
+        self.thumbnails = ImageQueue(self, 16 * 1024 * 1024)
         self.thumbnails.ready.connect(self.thumbnail_ready)
         self.thumbnail_items = {}
         placeholder = QPixmap(self.list.iconSize())
@@ -329,8 +329,12 @@ class Window(QWidget):
         preview_layout = QVBoxLayout(preview_panel)
         preview_layout.setContentsMargins(6, 0, 0, 0)
         self.photo = PhotoPreview()
-        self.previews = ImageQueue(self)
+        self.previews = ImageQueue(self, 24 * 1024 * 1024)
         self.previews.ready.connect(self.preview_ready)
+        self.preload = QTimer(self)
+        self.preload.setSingleShot(True)
+        self.preload.setInterval(180)
+        self.preload.timeout.connect(self.preload_neighbors)
         self.photo.setObjectName("preview")
         preview_layout.addWidget(self.photo, 1)
         self.photo_title = QLabel("Photo preview")
@@ -604,6 +608,8 @@ class Window(QWidget):
         folder = project_store.validate(folder)
         initialize_database(folder).close()
         project_store.remember(BASE, folder)
+        self.previews.cache.clear()
+        self.thumbnails.cache.clear()
         self.configure_project(folder)
         self.year.blockSignals(True)
         self.year.setValue(self.settings.value("year", QDate.currentDate().year(), type=int))
@@ -893,6 +899,7 @@ class Window(QWidget):
         self.gallery()
 
     def clear_gallery(self):
+        self.preload.stop()
         self.thumbnails.replace()
         self.thumbnail_items.clear()
         self.previews.replace()
@@ -946,8 +953,13 @@ class Window(QWidget):
             item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
             item.setData(Qt.UserRole,path)
             item.setData(Qt.UserRole + 1, signature)
-            item.setIcon(self.placeholder)
-            self.thumbnail_items[Photo(path, signature, self.project_dir, thumbnail=True)] = item
+            photo = Photo(path, signature, self.project_dir, thumbnail=True)
+            cached = self.thumbnails.cache.get(photo)
+            if cached is None:
+                item.setIcon(self.placeholder)
+                self.thumbnail_items[photo] = item
+            else:
+                item.setIcon(QIcon(QPixmap.fromImage(cached)))
             self.list.addItem(item)
         if self.list.count():
             row = next((i for i in range(self.list.count()) if self.list.item(i).data(Qt.UserRole) == preferred_path),
@@ -972,7 +984,20 @@ class Window(QWidget):
         elif 0 <= target < self.list.count():
             self.list.setCurrentRow(target)
 
+    def preview_key(self, item):
+        return Photo(item.data(Qt.UserRole), item.data(Qt.UserRole + 1), self.project_dir)
+
+    def preload_neighbors(self):
+        row = self.list.currentRow()
+        if row < 0:
+            return
+        neighbors = [self.preview_key(self.list.item(i)) for i in (row + 1, row - 1)
+                     if 0 <= i < self.list.count()]
+        self.previews.replace([key for key in neighbors if self.previews.cache.get(key) is None],
+                              prefetch=True)
+
     def preview(self,item,previous=None):
+        self.preload.stop()
         if not item:
             self.previews.replace()
             self.photo.clear_image()
@@ -989,7 +1014,7 @@ class Window(QWidget):
         else:
             self.details.clear()
         self.photo.clear_image()
-        self.previews.replace([Photo(item.data(Qt.UserRole), item.data(Qt.UserRole + 1), self.project_dir)])
+        self.previews.replace([self.preview_key(item)])
         for button in self.choice_buttons:
             button.setEnabled(True)
 
@@ -998,6 +1023,7 @@ class Window(QWidget):
             self.status.setText(error)
         else:
             self.photo.set_image(QPixmap.fromImage(image))
+            self.preload.start()
 
     def choose(self,c):
         item = self.list.currentItem()
@@ -1024,6 +1050,7 @@ class Window(QWidget):
             self.status.setText(f"Export failed: {exc}")
 
     def closeEvent(self,event):
+        self.preload.stop()
         self.previews.close()
         self.thumbnails.close()
         if getattr(self,"comparison",None) and self.comparison.state()!=QProcess.NotRunning:
