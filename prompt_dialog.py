@@ -1,4 +1,7 @@
 import json
+import sqlite3
+from contextlib import closing
+import worker
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QComboBox,QTextEdit,
     QPushButton,QLabel,QFileDialog,QMessageBox)
@@ -54,14 +57,15 @@ class PromptDialog(QDialog):
         box.addButton(QMessageBox.Cancel)
         box.exec()
         if box.clickedButton() not in (keep,redo): return
-        if box.clickedButton()==redo:
-            import sqlite3
-            from contextlib import closing
-            with closing(sqlite3.connect(self.folder/"calendar.db")) as db:
-                if db.execute("SELECT name FROM sqlite_master WHERE name='photos'").fetchone():
+        try:
+            prompts.save(self.folder, text)
+            if box.clickedButton() == redo:
+                with closing(worker.connect(self.folder)) as db:
                     db.execute("UPDATE photos SET score=NULL,description=NULL,reason=NULL,model=NULL")
                     db.commit()
-        prompts.save(self.folder,text)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.result.setText(str(exc))
+            return
         self.accept()
 
     def test(self):

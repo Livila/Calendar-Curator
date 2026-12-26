@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 import selection
 import sys
+import sqlite3
 import time
 from contextlib import closing
 
@@ -80,10 +81,20 @@ def main():
     parser.add_argument("--choice", choices=["favorite","exclude","clear"], help="Review decision.")
     parser.add_argument("--yes", action="store_true", help="Confirm clearing AI results for reset.")
     args = parser.parse_args()
+    if args.year is not None and not 1900 <= args.year <= 2100:
+        parser.error("Choose a year between 1900 and 2100.")
+    if args.prompt_file:
+        args.prompt_file = project_store.local_path(args.prompt_file)
+    if args.photo:
+        args.photo = project_store.local_path(args.photo)
     if args.per_month is not None and args.per_month < 1 or (args.quick_limit is not None and args.quick_limit < 0):
         parser.error("Limits must be positive, or zero for unlimited deep analysis.")
     if args.action in ("new", "save-as", "import", "export", "favorites") and args.output is None:
         args.output, args.source = args.source, None
+    if args.output:
+        args.output = project_store.local_path(args.output)
+    if args.source:
+        args.source = project_store.local_path(args.source)
     if args.action == "new":
         if not args.output: parser.error("new requires an output project folder.")
         if args.output.exists(): parser.error("Project folder already exists.")
@@ -130,12 +141,12 @@ def main():
             if not args.prompt_file: parser.error("prompt requires --prompt-file.")
             text = args.prompt_file.read_text(encoding="utf-8-sig").strip()
             if not text: parser.error("Prompt cannot be empty.")
+            if args.reanalyze and not args.yes: parser.error("--reanalyze requires --yes.")
+            prompts.save(folder,text)
             if args.reanalyze:
-                if not args.yes: parser.error("--reanalyze requires --yes.")
                 with closing(worker.connect()) as db:
                     db.execute("UPDATE photos SET score=NULL,description=NULL,reason=NULL,model=NULL")
                     db.commit()
-            prompts.save(folder,text)
         elif args.action == "test-prompt":
             if not args.photo: parser.error("test-prompt requires --photo.")
             text = args.prompt_file.read_text(encoding="utf-8-sig") if args.prompt_file else prompts.read(folder)
@@ -189,6 +200,8 @@ def entry():
     logging.info("CLI started")
     try:
         main()
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        raise SystemExit(f"Calendar Curator: {exc}") from None
     finally:
         elapsed = time.perf_counter()-start
         logging.info("CLI ended duration_seconds=%.2f", elapsed)

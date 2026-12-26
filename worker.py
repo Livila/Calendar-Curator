@@ -1,5 +1,6 @@
 from platform_paths import data_base
 import prompts
+import project_store
 import hashlib
 import base64
 from contextlib import closing
@@ -32,6 +33,8 @@ EXTRA_COLUMNS = {
 
 def connect(folder=None):
     folder = Path(folder) if folder is not None else DATA
+    folder = project_store.local_path(folder)
+    project_store.check_files(folder)
     folder.mkdir(exist_ok=True)
     path = folder / "calendar.db"
     db = sqlite3.connect(path, timeout=15)
@@ -170,11 +173,11 @@ def image_date(image, path):
 def quick_review(folder, year, model=DEFAULT_MODEL):
     # Scan first so dates, thumbnails and file signatures are available.
     run(folder, year, "scan", model)
-    root = Path(folder).resolve()
+    root = project_store.local_path(folder)
     db = connect()
     rows = db.execute("SELECT path,stamp FROM photos WHERE missing=0 AND month LIKE ? AND choice != -1 AND quick_score IS NULL",
                       (str(year) + "-%",)).fetchall()
-    rows = [(Path(p), sig) for p, sig in rows if Path(p).is_relative_to(root) and Path(p).is_file()
+    rows = [(Path(p), sig) for p, sig in rows if project_store.photo_path(p).is_relative_to(root) and Path(p).resolve().is_relative_to(root) and Path(p).is_file()
             and stamp(Path(p)) == sig]
     emit(phase="count", processed=0, failed=0, total=len(rows), remaining=len(rows), percent=0,
          pending=len(rows), pass_type="quick")
@@ -208,16 +211,16 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             print(json.dumps({"error":"Local model check failed: "+str(e)}), flush=True)
             return
     db = connect()
-    root = Path(folder).resolve()
-    extensions = {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}
+    root = project_store.local_path(folder)
+    extensions = project_store.PHOTO_EXTENSIONS
     paths = []
     pending = 0
     available = set()
     emit(phase="counting")
     for path in root.rglob("*"):
-        if path.suffix.lower() not in extensions or not path.is_file():
+        if path.suffix.lower() not in extensions or path.is_symlink() or not path.is_file():
             continue
-        if path.resolve().is_relative_to(DATA.resolve()):
+        if not path.resolve().is_relative_to(root) or path.resolve().is_relative_to(DATA.resolve()):
             continue
         try:
             cached = db.execute("SELECT stamp,month,score,model FROM photos WHERE path=?", (str(path),)).fetchone()
@@ -368,7 +371,7 @@ def list_models():
 
 
 def test_prompt(path, model, prompt):
-    with Image.open(path) as image:
+    with Image.open(project_store.local_path(path)) as image:
         return local_score(ImageOps.exif_transpose(image), model, prompt)
 
 def compare_month(paths, model=DEFAULT_MODEL):
@@ -376,7 +379,7 @@ def compare_month(paths, model=DEFAULT_MODEL):
         raise ValueError("Compare between 2 and 5 photos.")
     images = []
     for path in paths:
-        with Image.open(path) as image:
+        with Image.open(project_store.local_path(path)) as image:
             preview = ImageOps.exif_transpose(image).convert("RGB")
             preview.thumbnail((768,768))
             buf = io.BytesIO()

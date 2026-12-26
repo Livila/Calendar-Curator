@@ -1,5 +1,6 @@
 import hashlib
 import json
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 PRESETS = {
@@ -14,10 +15,19 @@ DEFAULT = PRESETS["Personal Calendar"]
 def read(folder):
     path = Path(folder)/"prompt.json"
     if not path.exists(): return DEFAULT
-    return json.loads(path.read_text(encoding="utf-8")).get("prompt") or DEFAULT
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("prompt"), str) or not data["prompt"].strip():
+        raise ValueError("Invalid project prompt.json.")
+    return data["prompt"]
 
 def save(folder, prompt):
-    Path(folder, "prompt.json").write_text(json.dumps({"prompt":prompt}, indent=2), encoding="utf-8")
+    with NamedTemporaryFile("w", dir=folder, encoding="utf-8", delete=False) as handle:
+        temp = Path(handle.name)
+        json.dump({"prompt": prompt}, handle, indent=2)
+    try:
+        temp.replace(Path(folder) / "prompt.json")
+    finally:
+        temp.unlink(missing_ok=True)
 
 def version(prompt):
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()

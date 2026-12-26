@@ -11,7 +11,7 @@ class ProjectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t).resolve()
             source=project_store.initialize(root/"data","Original")
-            with closing(sqlite3.connect(source/"calendar.db")) as db:
+            with closing(worker.connect(source)) as db:
                 db.execute("CREATE TABLE example(value TEXT)")
                 db.execute("INSERT INTO example VALUES ('local')")
                 db.commit()
@@ -51,3 +51,38 @@ class ProjectTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     worker.connect(folder)
                 self.assertEqual(len(db.execute("PRAGMA table_info(photos)").fetchall()), 8)
+
+    def test_bad_project_data_rejected_before_copy(self):
+        for name, value in (("project.json", "[]"), ("settings.ini", "[General]\nyear=oops"),
+                            ("prompt.json", '{"prompt": 1}'), ("calendar.db", "not a database")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as t:
+                source = project_store.initialize(Path(t)/"source")
+                (source/name).write_text(value, encoding="utf-8")
+                destination = Path(t)/"copy"
+                with self.assertRaises(ValueError):
+                    project_store.copy_project(source, destination, "Copy")
+                self.assertFalse(destination.exists())
+
+    def test_invalid_project_records_are_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            project = project_store.initialize(Path(t)/"source")
+            with closing(worker.connect(project)) as db:
+                for path, month in [(str(project/"sample.jpg"), "../escape"),
+                                    ("//server/share/test.jpg", "2024-01"),
+                                    (str(project/"settings.ini"), "2024-01")]:
+                    db.execute("DELETE FROM photos")
+                    db.execute("INSERT INTO photos(path,stamp,month) VALUES(?,?,?)", (path, "1:2", month))
+                    db.commit()
+                    with self.assertRaises(ValueError):
+                        project_store.validate(project)
+
+    def test_missing_active_project_never_silently_redirects_cli(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            default = project_store.active_project(root)
+            project_store.remember(root, root/"missing")
+            with self.assertRaisesRegex(ValueError, "--project"):
+                project_store.active_project(root)
+            messages = []
+            self.assertEqual(project_store.active_project(root, messages.append), default)
+            self.assertTrue(messages)

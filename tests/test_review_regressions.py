@@ -114,3 +114,15 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.window.list.count(), 1)
         self.export_gui()
         self.assertEqual([p.name for p in self.destination.rglob("*.jpg")], ["outside.jpg"])
+
+    def test_damaged_project_does_not_replace_active_project(self):
+        original = self.window.project_dir
+        damaged = app.project_store.initialize(self.root/"damaged")
+        (damaged/"calendar.db").write_bytes(b"damaged")
+        with patch.object(app.QFileDialog, "getOpenFileName", return_value=(str(damaged/"project.json"), "")), \
+                patch.object(app.QMessageBox, "warning") as warning:
+            self.window.open_project()
+        warning.assert_called_once()
+        self.assertEqual(self.window.project_dir, original)
+        self.assertEqual(worker.DATA, original)
+        self.assertEqual(app.project_store.active_project(self.root), original)

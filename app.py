@@ -65,7 +65,8 @@ class Window(QWidget):
         self.appearance_mode = self.appearance_settings.value("mode", "System", type=str)
         if self.appearance_mode not in appearance.MODES:
             self.appearance_mode = "System"
-        self.project_dir = project_store.active_project(BASE)
+        warnings = []
+        self.project_dir = project_store.active_project(BASE, warnings.append)
         self.configure_project(self.project_dir)
         icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         self.setWindowIcon(QIcon(str(icon_root / "assets" / "calendar.png")))
@@ -230,6 +231,7 @@ class Window(QWidget):
         stats.addStretch()
         layout.addLayout(stats)
         self.status = QLabel("Ready · Local model: " + self.model.currentText())
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.progress.hide()
@@ -327,6 +329,7 @@ class Window(QWidget):
         self.photo.setObjectName("preview")
         preview_layout.addWidget(self.photo, 1)
         self.photo_title = QLabel("Photo preview")
+        self.photo_title.setTextFormat(Qt.PlainText)
         self.photo_title.setObjectName("section")
         self.photo_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         preview_layout.addWidget(self.photo_title)
@@ -372,6 +375,8 @@ class Window(QWidget):
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(self.system_appearance_changed)
         self.update_gallery_state()
+        if warnings:
+            self.status.setText(warnings[0])
         if (self.project_dir / 'calendar.db').exists():
             initialize_database().close()
         self.setWindowTitle("Calendar Curator — " + self.project_dir.name)
@@ -547,6 +552,12 @@ class Window(QWidget):
         self.settings = QSettings(str(self.project_dir / "settings.ini"), QSettings.IniFormat)
 
     def save_project(self):
+        try:
+            if self.folder.text():
+                project_store.local_path(self.folder.text())
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return False
         for key, value in {
             "use_quick": self.use_quick.isChecked(), "quick_limit": self.quick_limit.value(),
             "year": self.year.value(), "folder": self.folder.text(), "limit": self.limit.value(),
@@ -572,9 +583,10 @@ class Window(QWidget):
         if not self.save_project():
             QMessageBox.warning(self, "Project", "Could not save current settings.")
             return
+        folder = project_store.validate(folder)
+        initialize_database(folder).close()
+        project_store.remember(BASE, folder)
         self.configure_project(folder)
-        project_store.remember(BASE, self.project_dir)
-        initialize_database().close()
         self.year.blockSignals(True)
         self.year.setValue(self.settings.value("year", QDate.currentDate().year(), type=int))
         self.folder.setText(self.settings.value("folder", "", type=str))
@@ -601,7 +613,11 @@ class Window(QWidget):
         if name in (".", "..") or Path(name).name != name or "/" in name or chr(92) in name:
             QMessageBox.warning(self, "Project", "Enter a single folder name.")
             return None
-        return Path(parent) / name
+        try:
+            return project_store.local_path(parent) / name
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Project", str(exc))
+            return None
 
     def new_project(self):
         if not self.can_switch(): return
@@ -611,14 +627,14 @@ class Window(QWidget):
             dest.mkdir()
             project_store.initialize(dest)
             self.switch_project(dest)
-        except OSError as exc: QMessageBox.warning(self, "Project", str(exc))
+        except (OSError, ValueError, sqlite3.Error) as exc: QMessageBox.warning(self, "Project", str(exc))
 
     def open_project(self):
         if not self.can_switch(): return
         path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "Project file (project.json)")
         if not path: return
-        try: self.switch_project(project_store.validate(Path(path).parent))
-        except (OSError, ValueError, KeyError) as exc: QMessageBox.warning(self, "Project", str(exc))
+        try: self.switch_project(Path(path).parent)
+        except (OSError, ValueError, KeyError, sqlite3.Error) as exc: QMessageBox.warning(self, "Project", str(exc))
 
     def save_as(self):
         if not self.can_switch() or not self.save_project(): return
@@ -627,7 +643,7 @@ class Window(QWidget):
         try:
             project_store.copy_project(self.project_dir, dest, dest.name)
             self.switch_project(dest)
-        except (OSError, ValueError, RuntimeError) as exc: QMessageBox.warning(self, "Project", str(exc))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc: QMessageBox.warning(self, "Project", str(exc))
 
     def import_project(self):
         if not self.can_switch(): return
@@ -639,7 +655,7 @@ class Window(QWidget):
             if not dest: return
             project_store.copy_project(source, dest, dest.name)
             self.switch_project(dest)
-        except (OSError, ValueError, RuntimeError) as exc: QMessageBox.warning(self, "Project", str(exc))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc: QMessageBox.warning(self, "Project", str(exc))
 
     def reset_analysis(self):
         if not self.can_switch(): return
@@ -659,7 +675,12 @@ class Window(QWidget):
 
     def start(self, mode):
         if self.proc.state() != QProcess.NotRunning: return
-        if not Path(self.folder.text()).is_dir() or not self.folder.text():
+        try:
+            source = project_store.local_path(self.folder.text())
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return
+        if not source.is_dir() or not self.folder.text():
             self.status.setText("Choose an existing folder first")
             return
         self.stopping = False
@@ -939,7 +960,10 @@ class Window(QWidget):
         else:
             self.details.clear()
         try:
-            with Image.open(item.data(Qt.UserRole)) as im:
+            original = project_store.photo_path(item.data(Qt.UserRole))
+            if project_store.local_path(original) != original:
+                raise ValueError("Preview refused a linked original.")
+            with Image.open(original) as im:
                 im.thumbnail((1200,800))
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 import io
@@ -992,7 +1016,11 @@ class Window(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    w = Window()
+    try:
+        w = Window()
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        QMessageBox.critical(None, "Cannot open project", str(exc))
+        return 1
     w.show()
     return app.exec()
 
