@@ -514,6 +514,7 @@ class Window(QWidget):
 <li>Optionally click <b>Quick review</b>. Open <b>Analysis options</b>, enable the candidate limit and choose how many photos per month to analyze deeply.</li>
 <li>Click <b>Analyze / Resume</b>. Watch the progress, average time and estimate. <b>Stop</b> saves completed results.</li>
 <li>Choose a month and browse the <b>Shortlist</b>. Use <b>All photos</b> to see alternatives. Mark favorites or exclude photos.</li>
+<li>Use <b>Previous</b> and <b>Next</b> while previews load. If a photo is unavailable, reconnect its drive or rescan the folder.</li>
 <li>Use <b>Export → Export favorites</b> to copy originals for the selected year or custom date range into monthly folders.</li>
 </ol>
 <p><b>Privacy</b> Keep Ollama cloud disabled and use a trusted local server. Quick review runs locally. For strict offline use, disconnect networking.</p>

@@ -115,6 +115,14 @@ Calendar Curator checks local model metadata before sending previews to the loop
 
 Choose a folder and year, click Scan, optionally run Quick review, then Analyze / Resume. Stop saves completed results. Mark favorites and exclusions in the gallery before exporting.
 
+## Gallery previews
+
+The desktop app reads local thumbnails and originals in the background. During rapid navigation it skips queued previews for photos you have passed. A decode already in progress can finish, but its result cannot replace your current selection.
+
+The app keeps up to 24 MiB of preview pixels and 16 MiB of thumbnail pixels in memory. These limits apply to the caches only. The displayed images, temporary decoding buffers and the rest of the app use additional memory. Switching projects or closing the window clears both caches.
+
+If a thumbnail is missing or unreadable, the gallery tries to create a temporary one from the original. If an original has changed since the scan, rescan before reviewing it. A saved thumbnail alone does not guarantee that the original is available for export.
+
 ## Projects and upgrades
 
 New packaged installations keep project data and logs in your user account. The default project is in the `data` subfolder.

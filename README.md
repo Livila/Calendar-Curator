@@ -77,6 +77,8 @@ See the [full setup guide](docs/installation/README.md) for prerequisites, cloud
 5. Select a thumbnail to preview it. Use **Previous** and **Next** to browse, or mark photos with **Favorite** and **Exclude**. With the gallery focused, press **F** or **E** to mark the current photo.
 6. Use **Export** to copy favorites or the shortlist and favorites into date folders.
 
+The desktop gallery loads images in the background. You can keep browsing while a thumbnail sharpens into a larger preview. When you pause, Calendar Curator preloads the next and previous photos on the current page. If a preview is unavailable, check that the original is accessible and rescan the folder.
+
 Choose **Settings → Appearance → System, Light, or Dark** to change the desktop colors. System follows the operating system by default. The choice is saved locally across projects.
 
 A completed scan hides unavailable originals for the scanned folder and year. Favorites and exclusions stay attached to their file paths. Rescan after files change or return. Export skips missing or changed originals and reports the count.
