@@ -3,3 +3,4 @@ include tests/__init__.py
 include docs/installation/README.md
 include scripts/update_readme.py
 include scripts/release_plan.py
+include scripts/publish_release.py

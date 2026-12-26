@@ -1,7 +1,8 @@
 name: Test
 on:
+  # The build workflow runs this matrix for main, master and pull requests.
   push:
-  pull_request:
+    branches-ignore: [main, master]
   workflow_call:
 permissions:
   contents: read

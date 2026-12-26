@@ -1,28 +1,40 @@
-name: Release
+name: Build and release
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  validate:
+  plan:
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Validate release tag
+      - id: plan
+        name: Check version change and existing tags
         env:
-          TAG: ${{ github.ref_name }}
-        run: python -m app_version --check-tag "$TAG"
+          BEFORE: ${{ github.event.before }}
+        run: python -m scripts.release_plan
+
+  # Ordinary main pushes still run the same tests and native builds once.
   build:
-    needs: validate
+    needs: plan
     uses: ./.github/workflows/build.yml
-    permissions:
-      contents: read
+
   python-package:
-    needs: validate
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,21 +55,95 @@ jobs:
           name: CalendarCurator-Python
           path: python-dist/*
           if-no-files-found: error
+
   release:
-    needs: [build, python-package]
+    needs: [plan, build, python-package]
+    if: needs.plan.outputs.release == 'true'
+    concurrency:
+      group: calendar-curator-publication
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           pattern: CalendarCurator-*
           merge-multiple: true
           path: release-files
-      - run: python3 scripts/checksums.py
-      - name: Create release
+      - run: python scripts/checksums.py
+      - name: Tag tested commit, publish and verify assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" release-files/* --verify-tag --generate-notes
+        run: python -m scripts.publish_release
+
+  downloads:
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Update downloads only if main still has the published version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          python -m app_version --check-tag "v$VERSION"
+          python -m scripts.update_readme
+          python -m scripts.update_readme --check
+          git diff --check -- README.md
+      - name: Commit downloads or open a pull request for protected main
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          USE_PR: ${{ vars.RELEASE_README_PR }}
+        run: |
+          if git diff --quiet -- README.md; then
+            echo "Downloads are already up to date."
+            exit 0
+          fi
+          title="Update release downloads to $VERSION"
+          base=$(git rev-parse HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- README.md
+          git commit -m "$title" -- README.md
+          if [[ "$USE_PR" != "true" ]] && git push origin HEAD:refs/heads/main; then
+            exit 0
+          fi
+          git fetch origin main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$base" ]]; then
+            echo "::error::main changed during the update. Retry the downloads job."
+            exit 1
+          fi
+          branch="release-downloads/v$VERSION"
+          existing=$(gh pr list --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Review the existing downloads pull request at $existing"
+            exit 0
+          fi
+          # A previous attempt may have pushed the branch before PR creation failed.
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [[ -z "$remote" ]]; then
+            git push origin "HEAD:refs/heads/$branch"
+          else
+            git fetch origin "refs/heads/$branch"
+            if ! git diff --quiet HEAD FETCH_HEAD; then
+              echo "::error::Existing downloads branch differs. Review it before retrying."
+              exit 1
+            fi
+          fi
+          gh pr create --base main --head "$branch" --title "$title" \
+            --body "Update the download links for the published Calendar Curator $VERSION release."

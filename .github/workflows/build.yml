@@ -3,7 +3,8 @@ on:
   workflow_call:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    # Main pushes use this same workflow through release.yml.
+    branches: [master]
   pull_request:
 permissions:
   contents: read
