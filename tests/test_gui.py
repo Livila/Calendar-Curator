@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory() as t:
     with patch.object(app, 'BASE', base):
         q = QApplication([])
         w = app.Window()
+        w.year.setValue(2026)
         w.show()
         q.processEvents()
         assert w.gallery_stack.currentWidget() is w.empty

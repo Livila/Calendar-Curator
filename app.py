@@ -8,6 +8,7 @@ import os
 import sys
 import worker
 import project_store
+import selection
 import appearance
 from app_version import __version__
 from prompt_dialog import PromptDialog
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (QSizePolicy, QDateEdit, QCheckBox, QMenuBar, QInp
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 import pillow_heif
 from PIL import Image, ImageOps
-from worker import thumbnail_path, near_duplicate, DEFAULT_MODEL, connect as initialize_database
+from worker import thumbnail_path, DEFAULT_MODEL, connect as initialize_database
 pillow_heif.register_heif_opener()
 BASE = data_base(__file__)
 
@@ -148,7 +149,7 @@ class Window(QWidget):
         row.addWidget(QLabel("Year"))
         self.year = QSpinBox()
         self.year.setRange(1900, 2100)
-        self.year.setValue(self.settings.value("year", 2026, type=int))
+        self.year.setValue(self.settings.value("year", QDate.currentDate().year(), type=int))
         row.addWidget(self.year)
         setup_layout.addLayout(row)
 
@@ -260,6 +261,7 @@ class Window(QWidget):
             field.hide()
         self.start_date.dateChanged.connect(self.reset_page)
         self.end_date.dateChanged.connect(self.reset_page)
+        self.year.valueChanged.connect(self.change_year)
         self.period.currentIndexChanged.connect(self.change_period)
         self.page = 0
         self.total = 0
@@ -475,7 +477,7 @@ class Window(QWidget):
 <li>Optionally click <b>Quick review</b>. Open <b>Analysis options</b>, enable the candidate limit and choose how many photos per month to analyze deeply.</li>
 <li>Click <b>Analyze / Resume</b>. Watch the progress, average time and estimate. <b>Stop</b> saves completed results.</li>
 <li>Choose a month and browse the <b>Shortlist</b>. Use <b>All photos</b> to see alternatives. Mark favorites or exclude photos.</li>
-<li>Use <b>Export → Export favorites</b> to copy the originals into monthly folders.</li>
+<li>Use <b>Export → Export favorites</b> to copy originals for the selected year or custom date range into monthly folders.</li>
 </ol>
 <p><b>Privacy</b> Keep Ollama cloud disabled and use a trusted local server. Quick review runs locally. For strict offline use, disconnect networking.</p>
 <p>Hover over buttons for a short explanation.</p>
@@ -571,7 +573,9 @@ class Window(QWidget):
             return
         self.configure_project(folder)
         project_store.remember(BASE, self.project_dir)
-        self.year.setValue(self.settings.value("year", 2026, type=int))
+        initialize_database().close()
+        self.year.blockSignals(True)
+        self.year.setValue(self.settings.value("year", QDate.currentDate().year(), type=int))
         self.folder.setText(self.settings.value("folder", "", type=str))
         self.limit.setValue(self.settings.value("limit", 5, type=int))
         self.use_quick.setChecked(self.settings.value("use_quick", False, type=bool))
@@ -582,10 +586,10 @@ class Window(QWidget):
         if model != DEFAULT_MODEL and "cloud" not in model.lower():
             self.model.addItem(model)
             self.model.setCurrentText(model)
-        initialize_database().close()
+        self.year.blockSignals(False)
         self.setWindowTitle("Calendar Curator — " + self.project_dir.name)
         self.status.setText("Project: " + str(self.project_dir))
-        self.reload()
+        self.change_year()
 
     def destination(self):
         parent = QFileDialog.getExistingDirectory(self, "Choose parent folder for new project")
@@ -800,6 +804,19 @@ class Window(QWidget):
         self.status.setText(message)
         self.stopping = False
         self.reload()
+
+    def scope(self):
+        return selection.Scope(self.year.value(), ("month", "week", "range")[self.period.currentIndex()],
+                               self.start_date.date().toString("yyyy-MM-dd"),
+                               self.end_date.date().toString("yyyy-MM-dd"))
+
+    def change_year(self):
+        for field, month, day in ((self.start_date, 1, 1), (self.end_date, 12, 31)):
+            field.blockSignals(True)
+            field.setDate(QDate(self.year.value(), month, day))
+            field.blockSignals(False)
+        self.reload()
+
     def change_period(self, *args):
         custom = self.period.currentIndex() == 2
         self.month.setVisible(not custom)
@@ -817,15 +834,13 @@ class Window(QWidget):
             self.update_gallery_state()
             return
         with self.db() as db:
-            if self.period.currentIndex() == 1:
-                months = [r[0] for r in db.execute(
-                    "SELECT DISTINCT date(capture_date,'weekday 0','-6 days') AS week "
-                    "FROM photos WHERE capture_date IS NOT NULL ORDER BY week")]
-            else:
-                months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos ORDER BY month")]
+            months = self.scope().periods(db) if self.period.currentIndex() != 2 else []
+        previous = self.month.currentText()
         self.month.blockSignals(True)
         self.month.clear()
         self.month.addItems(months)
+        if previous in months:
+            self.month.setCurrentText(previous)
         self.month.blockSignals(False)
         self.page = 0
         self.gallery()
@@ -852,29 +867,16 @@ class Window(QWidget):
             return
         mode = self.filter.currentIndex()
         month = self.month.currentText()
-        if period == 1:
-            predicate, period_args = "date(capture_date,'weekday 0','-6 days')=?", (month,)
-        elif period == 2:
-            start = self.start_date.date().toString("yyyy-MM-dd")
-            end = self.end_date.date().toString("yyyy-MM-dd")
-            if start > end:
-                self.page_label.setText("Start date must be before end date")
-                self.update_gallery_state()
-                return
-            predicate, period_args = "capture_date BETWEEN ? AND ?", (start,end)
-        else:
-            predicate, period_args = "month=?", (month,)
+        try:
+            scope = self.scope()
+        except ValueError as exc:
+            self.page_label.setText(str(exc))
+            self.update_gallery_state()
+            return
+        predicate, period_args = scope.where(month)
         with self.db() as db:
             if mode == 0:
-                candidates = db.execute(
-                    "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE " + predicate +
-                    " AND score IS NOT NULL AND choice != -1 ORDER BY score DESC, path", period_args).fetchall()
-                selected = []
-                for row in candidates:
-                    if any(near_duplicate(row[4], other[4]) for other in selected):
-                        continue
-                    selected.append(row)
-                    if len(selected) >= self.limit.value(): break
+                selected = list(scope.select(db, self.limit.value(), selected=month))
                 self.total = len(selected)
                 self.page = min(self.page, max(0,(self.total-1)//100))
                 rows = [r[:4] for r in selected[self.page*100:(self.page+1)*100]]
@@ -959,37 +961,19 @@ class Window(QWidget):
         self.gallery(preferred_path=path, fallback_row=old_row)
 
     def export(self, include_shortlist=False):
-        import shutil
-        dest = QFileDialog.getExistingDirectory(self,"Export destination")
-        if not dest: return
-        with self.db() as db:
-            rows = db.execute("SELECT path,month FROM photos WHERE choice=1").fetchall()
-            if include_shortlist:
-                months = [r[0] for r in db.execute("SELECT DISTINCT month FROM photos")]
-                for month in months:
-                    candidates = db.execute(
-                        "SELECT path,stamp,score,choice,fingerprint FROM photos WHERE month=? "
-                        "AND score IS NOT NULL AND choice != -1 ORDER BY score DESC,path", (month,)).fetchall()
-                    selected = []
-                    for item in candidates:
-                        from worker import near_duplicate
-                        if any(near_duplicate(item[4], other[4]) for other in selected): continue
-                        selected.append(item)
-                        if len(selected) >= self.limit.value(): break
-                    rows.extend((item[0],month) for item in selected)
-        rows = list(dict.fromkeys(rows))
-        for path,month in rows:
-            if not Path(path).is_file():
-                continue
-            folder = Path(dest)/month
-            folder.mkdir(exist_ok=True)
-            target = folder/Path(path).name
-            i = 1
-            while target.exists():
-                target = folder/f"{Path(path).stem}_{i}{Path(path).suffix}"
-                i += 1
-            shutil.copy2(path,target)
-        self.status.setText(f"Exported {len(rows)} favorites")
+        if not (self.project_dir / "calendar.db").exists():
+            self.status.setText("Scan a photo folder before exporting.")
+            return
+        try:
+            scope = self.scope()
+            dest = QFileDialog.getExistingDirectory(self, "Export destination")
+            if not dest:
+                return
+            with self.db() as db:
+                rows = list(scope.select(db, self.limit.value() if include_shortlist else 0, favorites=True))
+            self.status.setText(selection.export(rows, Path(dest)))
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.status.setText(f"Export failed: {exc}")
 
     def closeEvent(self,event):
         if getattr(self,"comparison",None) and self.comparison.state()!=QProcess.NotRunning:

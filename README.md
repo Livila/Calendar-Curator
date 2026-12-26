@@ -103,7 +103,11 @@ Run these commands from the repository root after completing Quick start. Replac
 .\.venv\Scripts\calendar-curator.exe --action export --year 2026
 ```
 
-Export creates a timestamped folder in the current directory. The CLI and desktop share project data. Stop processing before changing the same project from another interface.
+In both interfaces, month and week exports cover the selected year. Weeks start on Monday. Custom dates include both endpoints and use one shortlist across the range. Favorites are included even before analysis finishes. Excluded photos stay out of quick review, analysis and exports.
+
+For example, append `--period range --start-date 2026-07-01 --end-date 2026-07-14` to `--action list`, `--action export` or `--action favorites`. Use `--period week` for weekly shortlists. `--per-month` sets the limit per selected period.
+
+Export creates a timestamped folder in the current directory by default. To specify a new folder, use `--action export MySelections`. The `new`, `save-as`, `import` and `favorites` actions also accept a single destination. Use `--project` to specify the source project for a copy or import. The CLI and desktop share project data. Stop processing before changing the same project from another interface.
 
 ## Development and builds
 

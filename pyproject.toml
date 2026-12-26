@@ -18,7 +18,7 @@ calendar-curator-gui = "app:main"
 
 [tool.setuptools]
 packages = ["assets"]
-py-modules = ["app", "calendar_curator", "worker", "project_store", "prompts", "prompt_dialog", "quick_review", "duration_format", "platform_paths", "appearance", "app_version"]
+py-modules = ["app", "calendar_curator", "worker", "selection", "project_store", "prompts", "prompt_dialog", "quick_review", "duration_format", "platform_paths", "appearance", "app_version"]
 
 [tool.setuptools.dynamic]
 version = {attr = "app_version.__version__"}

@@ -69,12 +69,10 @@ class ReviewRegressionTests(unittest.TestCase):
                        check=True, timeout=30, cwd=Path(app.__file__).parent)
         self.assert_current_year_export(output)
 
-    @unittest.expectedFailure
     def test_gui_export_respects_selected_year(self):
         self.export_gui()
         self.assert_current_year_export(self.destination)
 
-    @unittest.expectedFailure
     def test_gui_reports_missing_original_instead_of_counting_it(self):
         with closing(worker.connect()) as db:
             db.execute("DELETE FROM photos WHERE month='2023-12'")
@@ -84,7 +82,6 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertFalse(list(self.destination.rglob("*.jpg")))
         self.assertRegex(self.window.status.text().lower(), r"missing|skipped|unavailable")
 
-    @unittest.expectedFailure
     def test_gui_custom_dates_follow_year_change(self):
         self.window.year.setValue(2025)
         self.window.period.setCurrentIndex(2)
@@ -94,3 +91,26 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_gui_worker_crash_is_reported_as_failure(self):
         self.window.finished(1, app.QProcess.CrashExit)
         self.assertRegex(self.window.status.text().lower(), r"crash|fail|error")
+
+    def test_inclusive_range_matches_in_gui_and_cli(self):
+        self.window.period.setCurrentIndex(2)
+        self.window.start_date.setDate(app.QDate(2023, 12, 31))
+        self.window.end_date.setDate(app.QDate(2024, 1, 1))
+        self.export_gui()
+        output = self.root / "cli-range"
+        subprocess.run([sys.executable, "-m", "calendar_curator", "--action", "export", str(output),
+                        "--period", "range", "--start-date", "2023-12-31", "--end-date", "2024-01-01",
+                        "--project", str(self.window.project_dir)], check=True, timeout=30)
+        for folder in (output, self.destination):
+            self.assertEqual(sorted(p.name for p in folder.rglob("*.jpg")), ["favorite.jpg", "outside.jpg"])
+
+    def test_week_starting_last_year_uses_capture_year(self):
+        self.window.year.setValue(2023)
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET capture_date='2023-01-01', month='2023-01' WHERE month='2023-12'")
+            db.commit()
+        self.window.period.setCurrentIndex(1)
+        self.assertEqual(self.window.month.currentText(), "2022-12-26")
+        self.assertEqual(self.window.list.count(), 1)
+        self.export_gui()
+        self.assertEqual([p.name for p in self.destination.rglob("*.jpg")], ["outside.jpg"])

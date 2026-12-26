@@ -8,7 +8,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from pathlib import Path
-import shutil
+import selection
 import sys
 import time
 from contextlib import closing
@@ -59,27 +59,29 @@ class ProgressWriter:
 def main():
     parser = argparse.ArgumentParser(description="Local Calendar Curator processing and project review.")
     parser.add_argument("--version", action="version", version=f"Calendar Curator {__version__}")
-    parser.add_argument("source", nargs="?", type=Path, help="Photo folder. Defaults to the project's saved folder.")
+    parser.add_argument("source", nargs="?", type=Path, help="Photo folder, or destination for project copies and exports.")
     parser.add_argument("output", nargs="?", type=Path, help="New export folder. Defaults to a timestamped folder.")
     parser.add_argument("--project", type=Path, help="Project folder containing project.json. Defaults to the active project.")
     parser.add_argument("--action", choices=["scan","quick","analyze","export","favorites","reset","save-as","new","import","review","settings","prompt","test-prompt","compare","list"],
                         default="analyze", help="Operation to perform. Analyze resumes cached results.")
     parser.add_argument("--year", type=int, help="Capture year. Defaults to the saved year or current year.")
-    parser.add_argument("--per-month", type=int, help="Shortlist size per month, default 5.")
+    parser.add_argument("--per-month", type=int, help="Shortlist size per selected period, default 5.")
     parser.add_argument("--model", default=None, help="Installed local vision model, default qwen3-vl:4b.")
     parser.add_argument("--quick-limit", type=int, default=None, help="Deep candidates per month after quick review. Zero analyzes all.")
     parser.add_argument("--prompt-file", type=Path, help="Local text file containing prompt instructions.")
     parser.add_argument("--reanalyze", action="store_true", help="Clear AI scores when saving a prompt.")
     parser.add_argument("--photos", nargs="+", type=Path, help="Two to five local photos for comparison.")
     parser.add_argument("--period", choices=["month","week","range"], default="month")
-    parser.add_argument("--start-date", help="Inclusive start date YYYY-MM-DD for range listing.")
-    parser.add_argument("--end-date", help="Inclusive end date YYYY-MM-DD for range listing.")
+    parser.add_argument("--start-date", help="Inclusive start date YYYY-MM-DD for range listing or export.")
+    parser.add_argument("--end-date", help="Inclusive end date YYYY-MM-DD for range listing or export.")
     parser.add_argument("--photo", type=Path, help="Photo path for the review action.")
     parser.add_argument("--choice", choices=["favorite","exclude","clear"], help="Review decision.")
     parser.add_argument("--yes", action="store_true", help="Confirm clearing AI results for reset.")
     args = parser.parse_args()
     if args.per_month is not None and args.per_month < 1 or (args.quick_limit is not None and args.quick_limit < 0):
         parser.error("Limits must be positive, or zero for unlimited deep analysis.")
+    if args.action in ("new", "save-as", "import", "export", "favorites") and args.output is None:
+        args.output, args.source = args.source, None
     if args.action == "new":
         if not args.output: parser.error("new requires an output project folder.")
         if args.output.exists(): parser.error("Project folder already exists.")
@@ -99,37 +101,26 @@ def main():
     model = args.model or settings.get("model") or worker.DEFAULT_MODEL
     source = args.source or (Path(settings["folder"]) if settings.get("folder") else None)
     if args.action in ("save-as", "import"):
-        if not args.output: parser.error("save-as requires an output project folder.")
+        if not args.output: parser.error(f"{args.action} requires an output project folder.")
         print(project_store.copy_project(folder, args.output, args.output.name))
         return
-    if args.action == "list":
-        import datetime as dt
-        if args.period == "range":
-            try:
-                start=dt.date.fromisoformat(args.start_date or "")
-                end=dt.date.fromisoformat(args.end_date or "")
-                if start > end: raise ValueError()
-            except ValueError:
-                parser.error("Provide valid ordered --start-date and --end-date.")
+    if args.action in ("list", "export", "favorites"):
+        try:
+            scope = selection.Scope(year, args.period, args.start_date or "", args.end_date or "")
+        except ValueError as exc:
+            parser.error(str(exc))
         with closing(worker.connect()) as db:
-            rows=db.execute("SELECT path,month,capture_date,score,choice,fingerprint FROM photos "
-                            "WHERE score IS NOT NULL AND choice != -1 ORDER BY score DESC,path").fetchall()
-        groups={}
-        for path,month,captured,score,choice,fp in rows:
-            if args.period == "range":
-                if not captured or not start.isoformat() <= captured <= end.isoformat(): continue
-                group="range"
-            elif args.period == "week":
-                if not captured: continue
-                day=dt.date.fromisoformat(captured)
-                group=(day-dt.timedelta(days=day.weekday())).isoformat()
-            else:
-                group=month
-            if args.period != "range" and not group.startswith(str(year)): continue
-            selected=groups.setdefault(group,[])
-            if len(selected)>=limit or any(worker.near_duplicate(fp,r[1]) for r in selected): continue
-            selected.append((path,fp))
-            print(group, score, path)
+            rows = list(scope.select(db, 0 if args.action == "favorites" else limit,
+                                     favorites=args.action != "list"))
+        if args.action == "list":
+            for photo in rows:
+                print(photo.period, photo.score, photo.path)
+            return
+        output = args.output or Path.cwd()/datetime.now().strftime("CalendarSelections_%Y-%m-%d_%H-%M-%S")
+        if output.exists(): parser.error("Export folder must be new.")
+        output.mkdir(parents=True)
+        print(selection.export(rows, output))
+        print("Export folder:", output.resolve())
         return
     if args.action in ("prompt","test-prompt","compare"):
         import prompts
@@ -185,34 +176,6 @@ def main():
         if progress.errors:
             raise SystemExit(1)
         return
-    output = args.output or Path.cwd()/datetime.now().strftime("CalendarSelections_%Y-%m-%d_%H-%M-%S")
-    if output.exists(): parser.error("Export folder must be new.")
-    output.mkdir(parents=True)
-    with closing(worker.connect()) as db:
-        rows = db.execute("SELECT path,month,choice,score,fingerprint FROM photos WHERE month LIKE ? ORDER BY score DESC,path",
-                          (str(year)+"-%",)).fetchall()
-    selected = [r for r in rows if r[2] == 1]
-    if args.action == "export":
-        for month in sorted({r[1] for r in rows}):
-            shortlist = []
-            for row in rows:
-                if row[1] != month or row[2] == -1 or row[3] is None: continue
-                if any(worker.near_duplicate(row[4], other[4]) for other in shortlist): continue
-                shortlist.append(row)
-                if len(shortlist) >= limit: break
-            selected.extend(shortlist)
-    for path, month, *_ in dict.fromkeys(selected):
-        src = Path(path)
-        if not src.is_file(): continue
-        dest = output/month
-        dest.mkdir(exist_ok=True)
-        target = dest/src.name
-        n = 1
-        while target.exists():
-            target = dest/f"{src.stem}_{n}{src.suffix}"
-            n += 1
-        shutil.copy2(src,target)
-    print("Export folder:", output.resolve())
 
 def entry():
     logdir = BASE/"logs"
