@@ -731,10 +731,7 @@ class Window(QWidget):
                         self.update_eta()
                     self.progress.setRange(0,100)
                     self.progress.setValue(event["percent"])
-                    self.count_label.setText(
-                        f"Processed {event['processed']} / {event['total']} · "
-                        f"Remaining {event['remaining']} · {event['percent']}%" +
-                        (f" · Failed {event['failed']}" if event.get("failed") else ""))
+                    self.count_label.setText(worker.progress_text(event))
                 elif event.get("phase") == "quick_finished":
                     self.status.setText("Quick review complete.")
                 elif event.get("phase") == "analyzing":

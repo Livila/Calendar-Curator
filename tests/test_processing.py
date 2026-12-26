@@ -77,3 +77,85 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual((first["total"], first["pending"]), (5, 2))
         self.assertEqual(self.process("analyze"), [])
         self.assertNotIn("COMMIT", self.statements)
+
+    def test_quick_uses_one_open_and_matches_oriented_scores(self):
+        import pillow_heif
+        from quick_review import quality_score
+        source = Image.linear_gradient("L").resize((640, 320)).convert("RGB")
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[36867] = "2024:02:13 14:15:16"
+        jpeg, heic = self.photos / "sample.jpg", self.photos / "sample.heic"
+        source.save(jpeg, exif=exif)
+        pillow_heif.from_pillow(source).save(heic, exif=exif.tobytes())
+        expected = {}
+        for path in (jpeg, heic):
+            with Image.open(path) as image:
+                expected[str(path)] = (worker.fingerprint(image), quality_score(image))
+        with patch.object(Image, "open", wraps=Image.open) as opened:
+            self.process("quick")
+            self.assertEqual(opened.call_count, 2)
+            self.process("quick")
+            self.assertEqual(opened.call_count, 2)
+            self.assertNotIn("COMMIT", self.statements)
+        with closing(worker.connect()) as db:
+            rows = db.execute("SELECT path,fingerprint,quick_score FROM photos")
+            self.assertEqual({key: (fp, score) for key, fp, score in rows}, expected)
+
+    def test_quick_skips_exclusions_and_preserves_existing_analysis(self):
+        good = self.photo("good.jpg")
+        excluded = self.photo("excluded.jpg")
+        self.process("analyze")
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET choice=-1 WHERE path=?", (str(excluded),))
+            db.commit()
+            before = db.execute("SELECT score,description,model FROM photos WHERE path=?",
+                                (str(good),)).fetchone()
+            with patch.object(Image, "open", wraps=Image.open) as opened:
+                self.process("quick")
+                opened.assert_called_once_with(good)
+            self.assertEqual(db.execute("SELECT score,description,model FROM photos WHERE path=?",
+                                        (str(good),)).fetchone(), before)
+            self.assertEqual(db.execute("SELECT choice,quick_score FROM photos WHERE path=?",
+                                        (str(excluded),)).fetchone(), (-1, None))
+            self.assertEqual(self.events[1]["pending"], 1)
+            self.assertEqual(self.events[-2]["pending"], 0)
+
+    def test_interrupted_quick_resumes_from_last_reported_checkpoint(self):
+        for i in range(35):
+            self.photo(f"{i}.jpg")
+        committed = []
+
+        def interrupt(**event):
+            if event.get("phase") == "count" and event["processed"]:
+                committed.append(event["processed"])
+                raise KeyboardInterrupt
+
+        with patch.object(worker, "emit", side_effect=interrupt), \
+                patch.object(worker.time, "monotonic", return_value=0):
+            with self.assertRaises(KeyboardInterrupt):
+                worker.run(self.photos, 2024, "quick")
+        self.assertEqual(committed, [32])
+        with closing(worker.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(quick_score) FROM photos").fetchone()[0], 32)
+        with patch.object(Image, "open", wraps=Image.open) as opened:
+            self.process("quick")
+            self.assertEqual(opened.call_count, 3)
+        self.assertEqual(self.events[-2]["processed"], 35)
+
+    def test_scan_skips_other_years_and_repairs_only_missing_thumbnail(self):
+        path = self.photo("current.jpg")
+        exif = Image.Exif()
+        exif[36867] = "2023:10:01 10:00:00"
+        Image.new("RGB", (20, 20)).save(self.photos / "older.jpg", exif=exif)
+        self.process("quick")
+        self.assertEqual(self.events[-2]["outside"], 1)
+        self.assertEqual(self.events[-2]["processed"], 1)
+        self.assertEqual(self.events[-2]["percent"], 100)
+        thumb = worker.thumbnail_path(path, worker.stamp(path))
+        thumb.unlink()
+        self.process("quick")
+        self.assertTrue(thumb.is_file())
+        self.assertEqual(self.events[1]["pending"], 1)  # Only the unknown date remains.
+        self.assertFalse(any(e.get("phase") == "quick_analyzed" for e in self.events))
+        self.assertNotIn("COMMIT", self.statements)

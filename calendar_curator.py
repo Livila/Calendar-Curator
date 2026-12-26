@@ -40,12 +40,14 @@ class ProgressWriter:
                 self.timings.append(event["seconds"])
                 self.done += 1
             if event.get("phase") == "count":
-                message = (f"Processed {event['processed']}/{event['total']} · "
-                           f"Remaining {event['remaining']} · {event['percent']}%")
+                message = worker.progress_text(event)
                 if self.timings:
                     average = sum(self.timings)/len(self.timings)
                     pending = event.get("pending")
-                    left = max(0, pending-self.done) if pending is not None and event.get("pass_type") != "quick" else event["remaining"]
+                    if event.get("pass_type") == "quick":
+                        left = pending
+                    else:
+                        left = max(0, pending-self.done) if pending is not None else event["remaining"]
                     message += f" · Average {format_duration(average)} · ETA {average*left:.0f}s"
                 print(message, file=sys.__stdout__, flush=True)
             elif "unavailable" in event:
