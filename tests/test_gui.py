@@ -102,6 +102,20 @@ with tempfile.TemporaryDirectory() as t:
         q.processEvents()
         assert not w.heading.isVisible()
         wait_for_preview()
+        selected = Path(w.list.currentItem().data(Qt.UserRole))
+        w.status.setText("Analysis running")
+        selected.unlink()
+        w.preview(w.list.currentItem())
+        deadline = time.monotonic() + 5
+        while "Original not found" not in w.photo.text():
+            assert time.monotonic() < deadline, w.photo.text()
+            q.processEvents()
+            time.sleep(0.005)
+        assert w.photo.source.isNull()
+        assert w.status.text() == "Analysis running"
+        w.move_photo(1)
+        wait_for_preview()
+        assert w.photo_title.text() != selected.name
         w.close()
         q.processEvents()
 """

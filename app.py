@@ -34,6 +34,8 @@ class PhotoPreview(QLabel):
     def __init__(self):
         super().__init__("Select a photo to preview")
         self.source = QPixmap()
+        self.setTextFormat(Qt.PlainText)
+        self.setWordWrap(True)
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(120, 120)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -42,9 +44,15 @@ class PhotoPreview(QLabel):
         self.source = pix
         self.fit_image()
 
-    def clear_image(self):
+    def clear_image(self, message="Select a photo to preview"):
         self.source = QPixmap()
-        self.setText("Select a photo to preview")
+        self.setText(message)
+
+    def loading(self, icon):
+        self.clear_image("Loading preview…")
+        if icon is not None:
+            # Keep source empty until the full preview arrives.
+            self.setPixmap(icon.pixmap(240, 180))
 
     def fit_image(self):
         if not self.source.isNull():
@@ -329,6 +337,7 @@ class Window(QWidget):
         preview_layout = QVBoxLayout(preview_panel)
         preview_layout.setContentsMargins(6, 0, 0, 0)
         self.photo = PhotoPreview()
+        self.pending_preview = None
         self.previews = ImageQueue(self, 24 * 1024 * 1024)
         self.previews.ready.connect(self.preview_ready)
         self.preload = QTimer(self)
@@ -338,6 +347,7 @@ class Window(QWidget):
         self.photo.setObjectName("preview")
         preview_layout.addWidget(self.photo, 1)
         self.photo_title = QLabel("Photo preview")
+        self.photo_title.setTextFormat(Qt.PlainText)
         self.photo_title.setTextFormat(Qt.PlainText)
         self.photo_title.setObjectName("section")
         self.photo_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -907,8 +917,14 @@ class Window(QWidget):
 
     def thumbnail_ready(self, photo, image, error):
         item = self.thumbnail_items.get(photo)
-        if item is not None and not error:
-            item.setIcon(QIcon(QPixmap.fromImage(image)))
+        if item is None:
+            return
+        if error:
+            item.setToolTip("Thumbnail unavailable. Try rescanning the folder.")
+            return
+        item.setIcon(QIcon(QPixmap.fromImage(image)))
+        if item is self.list.currentItem() and self.pending_preview == self.preview_key(item):
+            self.photo.loading(item.icon())
 
     def gallery(self, *args, preferred_path=None, fallback_row=0):
         self.clear_gallery()
@@ -1005,6 +1021,7 @@ class Window(QWidget):
 
     def preview(self,item,previous=None):
         self.preload.stop()
+        self.pending_preview = None
         if not item:
             self.previews.replace()
             self.photo.clear_image()
@@ -1018,14 +1035,19 @@ class Window(QWidget):
             self.details.setText(" · ".join(v for v in (*details[:2], warning) if v))
         else:
             self.details.clear()
-        self.photo.clear_image()
-        self.previews.replace([self.preview_key(item)], delay=35)
+        icon = item.icon()
+        self.photo.loading(None if icon.cacheKey() == self.placeholder.cacheKey() else icon)
+        self.pending_preview = self.preview_key(item)
+        self.previews.replace([self.pending_preview], delay=35)
         for button in self.choice_buttons:
             button.setEnabled(True)
 
     def preview_ready(self, photo, image, error):
+        if self.pending_preview != photo:
+            return
+        self.pending_preview = None
         if error:
-            self.status.setText(error)
+            self.photo.clear_image("Preview unavailable\n" + error)
         else:
             self.photo.set_image(QPixmap.fromImage(image))
             self.preload.start()

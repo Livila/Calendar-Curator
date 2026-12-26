@@ -103,6 +103,12 @@ class _Load(QRunnable):
         try:
             if not self.cancelled.is_set():
                 image = decode(self.photo, self.cancelled, self.cached)
+        except FileNotFoundError:
+            error = "Original not found. Reconnect the drive or rescan the folder."
+        except PermissionError:
+            error = "Check that you have permission to read the original."
+        except OSError:
+            error = "Could not read the original. Check the file and rescan the folder."
         except Exception as exc:
             error = str(exc) or "Could not read the image."
         self.results.finished.emit(self.cancelled, self.photo, image, error)
