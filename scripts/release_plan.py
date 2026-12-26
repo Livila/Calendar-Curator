@@ -38,7 +38,21 @@ def check_tags(version):
     return None
 
 
-def release_requested(event, ref, before, version):
+def published_version():
+    """A rewritten push base may be absent or contain an unreleased bump."""
+    try:
+        tag = subprocess.check_output([
+            "gh", "api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name"
+        ], text=True, encoding="utf-8").strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("Cannot confirm the latest release. Check GitHub access and retry.") from exc
+    if not tag.startswith("v"):
+        raise ValueError(f"Unexpected release tag: {tag!r}")
+    version_key(tag[1:])
+    return tag[1:]
+
+
+def release_requested(event, ref, before, version, *, forced=False):
     current = version_key(version)
     if event == "workflow_dispatch":
         if ref != "refs/heads/main":
@@ -52,7 +66,12 @@ def release_requested(event, ref, before, version):
         return True
     if ref != "refs/heads/main" or before == "0" * 40:
         return False
-    previous = version_key(version_at(before))
+    if forced:
+        baseline = published_version()
+        print(f"Force-push to main. Comparing {version} with published v{baseline}.")
+    else:
+        baseline = version_at(before)
+    previous = version_key(baseline)
     if current < previous:
         raise ValueError("The application version cannot decrease")
     return current > previous
@@ -60,7 +79,10 @@ def release_requested(event, ref, before, version):
 
 def main():
     event = os.environ["GITHUB_EVENT_NAME"]
-    requested = release_requested(event, os.environ["GITHUB_REF"], os.environ.get("BEFORE"), __version__)
+    requested = release_requested(
+        event, os.environ["GITHUB_REF"], os.environ.get("BEFORE"), __version__,
+        forced=os.environ.get("FORCED") == "true",
+    )
     if requested:
         existing = check_tags(__version__)
         if existing and existing != git("rev-parse", "HEAD") and event != "workflow_dispatch":

@@ -56,6 +56,48 @@ class ReleasePlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan.release_requested("push", "refs/heads/main", self.before, version)
 
+    def test_forced_push_with_missing_base_releases_unpublished_version(self):
+        self.commit("1.0.10")
+        output = self.root / "outputs"
+        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
+                   BEFORE="f" * 40, FORCED="true", GITHUB_OUTPUT=str(output))
+        with patch.object(plan.os, "environ", env), patch.object(plan, "__version__", "1.0.10"), \
+                patch.object(plan, "published_version", return_value="1.0.9"):
+            plan.main()
+        self.assertEqual(output.read_text().splitlines(), ["release=true", "version=1.0.10"])
+
+    def test_force_push_compares_to_publication_even_if_old_bump_exists(self):
+        with patch.object(plan, "published_version", return_value="1.0.8"):
+            self.assertTrue(plan.release_requested("push", "refs/heads/main", self.before,
+                                                   "1.0.9", forced=True))
+
+    def test_force_push_guards_and_existing_tag(self):
+        self.commit("1.0.10")
+        plan.git("tag", "v1.0.10", self.before)
+        with patch.object(plan, "published_version", return_value="1.0.9"):
+            self.assertFalse(plan.release_requested("push", "refs/heads/main", "f" * 40,
+                                                    "1.0.9", forced=True))
+            with self.assertRaisesRegex(ValueError, "decrease"):
+                plan.release_requested("push", "refs/heads/main", "f" * 40, "1.0.8", forced=True)
+            env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
+                       BEFORE="f" * 40, FORCED="true", GITHUB_OUTPUT=str(self.root / "out"))
+            with patch.object(plan.os, "environ", env), patch.object(plan, "__version__", "1.0.10"):
+                with self.assertRaisesRegex(ValueError, "another commit"):
+                    plan.main()
+            self.assertFalse((self.root / "out").exists())
+
+    def test_github_release_lookup_fails_closed(self):
+        with patch.object(plan.subprocess, "check_output", return_value="v1.0.9\n") as api:
+            self.assertEqual(plan.published_version(), "1.0.9")
+            self.assertIn("repos/{owner}/{repo}/releases/latest", api.call_args.args[0])
+            for tag in ("", "1.0.9", "v1.0.10-beta"):
+                api.return_value = tag
+                with self.assertRaises(ValueError):
+                    plan.published_version()
+            api.side_effect = subprocess.CalledProcessError(1, "gh")
+            with self.assertRaisesRegex(RuntimeError, "Cannot confirm"):
+                plan.published_version()
+
     def test_manual_runs_and_tags(self):
         self.assertTrue(plan.release_requested("workflow_dispatch", "refs/heads/main", None, "1.0.9"))
         self.assertTrue(plan.release_requested("push", "refs/tags/v1.0.9", None, "1.0.9"))

@@ -163,7 +163,7 @@ Build on the target operating system. Packages are written to `dist`. Back up an
 
 ## Releases
 
-A version increase on `main` starts a release. Make the bump the last change when a release is ready. The version in `app_version.py` is shared by the desktop app, CLI, Python packages and native archives.
+A version increase on `main` starts a release. On a force-push, the workflow compares the current version with the latest published GitHub release because the previous commit may no longer be available. A higher unpublished version can therefore start a release even after a message-only rewrite. If the lookup fails, publication stops. Make the bump the last change when a release is ready. The version in `app_version.py` is shared by the desktop app, CLI, Python packages and native archives.
 
 ### Publish a version
 

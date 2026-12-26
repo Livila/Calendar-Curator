@@ -25,6 +25,8 @@ jobs:
         name: Check version change and existing tags
         env:
           BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+          GH_TOKEN: ${{ github.token }}
         run: python -m scripts.release_plan
 
   # Ordinary main pushes still run the same tests and native builds once.
