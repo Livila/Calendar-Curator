@@ -239,3 +239,37 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertTrue(w.photo.source.isNull())
         self.assertEqual(w.previews.cache.used, 0)
         self.assertEqual(w.thumbnails.cache.used, 0)
+
+    def test_navigation_across_pages_keeps_details_and_preview_in_sync(self):
+        import time
+
+        w = self.window
+        with closing(worker.connect()) as db:
+            db.execute("DELETE FROM photos")
+            for number in range(101):
+                path = self.root / f"{number:03d}.png"
+                Image.new("RGB", (20, 20), (number, 0, 0)).save(path)
+                db.execute("INSERT INTO photos(path,stamp,month,description,score) VALUES(?,?,?,?,?)",
+                           (str(path), worker.stamp(path), "2024-01", str(number), 8))
+            db.commit()
+        w.filter.setCurrentIndex(1)
+        w.reload()
+        self.assertEqual(w.list.count(), 100)
+        with patch.object(w, "db", side_effect=AssertionError("database opened during navigation")):
+            w.list.setCurrentRow(99)
+        w.move_photo(1)
+        self.assertEqual(w.page, 1)
+        self.assertEqual(w.photo_title.text(), "100.png")
+        w.move_photo(-1)
+        self.assertEqual(w.page, 0)
+        self.assertEqual(w.list.currentRow(), 99)
+        self.assertEqual(w.details.text(), "99")
+        deadline = time.monotonic() + 10
+        neighbor = w.preview_key(w.list.item(98))
+        while w.previews.cache.get(neighbor) is None or w.thumbnails._active:
+            self.assertLess(time.monotonic(), deadline)
+            self.qt.processEvents()
+            time.sleep(.002)
+        self.assertEqual(w.photo.source.toImage().pixelColor(5, 5).red(), 99)
+        self.assertEqual(w.photo_title.text(), "099.png")
+        self.assertEqual(w.list.item(99).icon().pixmap(20).toImage().pixelColor(5, 5).red(), 99)
