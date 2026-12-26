@@ -2,7 +2,7 @@
 import argparse
 import re
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 
 def version_key(version):
