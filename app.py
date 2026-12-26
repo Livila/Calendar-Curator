@@ -782,14 +782,20 @@ class Window(QWidget):
     def finished(self,*args):
         self.clock.stop()
         self.active_image = None
-        if self.stopping or self.last_error:
+        failed = not args or args[0] != 0 or (len(args) > 1 and args[1] == QProcess.CrashExit)
+        if self.stopping or self.last_error or failed:
             self.eta_label.setText("Estimated time remaining — stopped")
         self.progress.setRange(0,100)
-        if self.stopping or not args or args[0] != 0:
-            self.status.setText("Stopped")
         for b in (*self.buttons, self.folder, self.browse_button, self.year, self.options_panel): b.setEnabled(True)
         self.stop_button.setEnabled(False)
-        message = "Stopped. Completed results saved." if self.stopping else "Worker finished."
+        if self.stopping:
+            message = "Stopped. Completed results saved."
+        elif failed:
+            message = "Worker failed. Check the project and try again."
+        elif self.last_error:
+            message = "Finished with errors."
+        else:
+            message = "Worker finished."
         if self.last_error: message += " Last error: " + self.last_error
         self.status.setText(message)
         self.stopping = False

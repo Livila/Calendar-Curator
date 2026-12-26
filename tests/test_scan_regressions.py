@@ -1,4 +1,4 @@
-"""Regression cases for rescans and selection. Remove expectedFailure as fixes land."""
+"""Regression cases for rescans and selection."""
 import io
 import json
 import os
@@ -43,7 +43,6 @@ class ScanRegressionTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT choice,capture_date FROM photos").fetchall(),
                              [(1, "2024-02-29")])
 
-    @unittest.expectedFailure
     def test_timestamp_only_change_keeps_exclusion(self):
         self.scan()
         with closing(worker.connect()) as db:
@@ -54,10 +53,20 @@ class ScanRegressionTests(unittest.TestCase):
             self.scan()
             self.assertEqual(db.execute("SELECT choice FROM photos").fetchall(), [(-1,)])
 
-    @unittest.expectedFailure
     def test_corrupt_file_is_reported_alongside_valid_photo(self):
         (self.photos / "broken.jpg").write_bytes(b"invalid image")
         events = self.scan()
         with closing(worker.connect()) as db:
             self.assertEqual(db.execute("SELECT path FROM photos").fetchall(), [(str(self.photo),)])
         self.assertTrue(any("broken.jpg" in event.get("error", "") for event in events), events)
+
+    def test_changed_favorite_keeps_choice_but_invalidates_scores(self):
+        self.scan()
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET choice=1, score=9, quick_score=8, model='old'")
+            db.commit()
+            stamp = self.photo.stat().st_mtime + 60
+            os.utime(self.photo, (stamp, stamp))
+            self.scan()
+            self.assertEqual(db.execute("SELECT choice,score,quick_score,model FROM photos").fetchone(),
+                             (1, None, None, None))

@@ -122,7 +122,7 @@ def quick_review(folder, year, model=DEFAULT_MODEL):
     run(folder, year, "scan", model)
     root = Path(folder).resolve()
     db = connect()
-    rows = db.execute("SELECT path,stamp FROM photos WHERE month LIKE ? AND quick_score IS NULL",
+    rows = db.execute("SELECT path,stamp FROM photos WHERE month LIKE ? AND choice != -1 AND quick_score IS NULL",
                       (str(year) + "-%",)).fetchall()
     rows = [(Path(p), sig) for p, sig in rows if Path(p).is_relative_to(root) and Path(p).is_file()
             and stamp(Path(p)) == sig]
@@ -183,7 +183,8 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                     cached[2] is not None and matches_model(cached[3], model)
                 ):
                     pending += 1
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, Image.DecompressionBombError) as exc:
+            emit(error=f"Cannot scan {path.name}: {exc}")
             continue
     if mode == "analyze":
         choices = {p: c for p,c in db.execute("SELECT path,choice FROM photos")}
@@ -230,27 +231,28 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                 if date.year != int(year):
                     continue
                 month = date.strftime("%Y-%m")
-                db.execute("UPDATE photos SET capture_date=? WHERE path=?", (date.date().isoformat(),key))
-                db.commit()
                 thumb = thumbnail_path(path, sig)
                 if not thumb.exists():
                     small = ImageOps.exif_transpose(im)
                     small.thumbnail((240,180))
                     small.convert("RGB").save(thumb, "JPEG", quality=82)
-                if old and old[0] == sig and not old[3]:
-                    db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
-                    db.commit()
-                if old and old[0] == sig and (mode == "scan" or (old[1] is not None and matches_model(old[2], model))):
-                    continue
-                if not old or old[0] != sig:
-                    db.execute("INSERT INTO photos(path,stamp,month,date_source) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month, date_source=excluded.date_source, score=NULL, description=NULL, reason=NULL, model=NULL, fingerprint=NULL, quick_score=NULL, choice=0", (key,sig,month,origin))
-                    db.commit()
-                db.execute("UPDATE photos SET capture_date=? WHERE path=?", (date.date().isoformat(),key))
+                unchanged = old and old[0] == sig
+                if unchanged:
+                    db.execute("UPDATE photos SET capture_date=?, fingerprint=? WHERE path=?",
+                               (date.date().isoformat(), old[3] or fingerprint(im), key))
+                else:
+                    # Manual choices belong to the path. Only derived data goes stale.
+                    db.execute("""
+                        INSERT INTO photos(path,stamp,month,date_source,capture_date,fingerprint)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, month=excluded.month,
+                            date_source=excluded.date_source, capture_date=excluded.capture_date,
+                            fingerprint=excluded.fingerprint, score=NULL, description=NULL,
+                            reason=NULL, model=NULL, quick_score=NULL
+                    """, (key, sig, month, origin, date.date().isoformat(), fingerprint(im)))
                 db.commit()
-                current_hash = db.execute("SELECT fingerprint FROM photos WHERE path=?", (key,)).fetchone()[0]
-                if not current_hash:
-                    db.execute("UPDATE photos SET fingerprint=? WHERE path=?", (fingerprint(im),key))
-                    db.commit()
+                if unchanged and (mode == "scan" or (old[1] is not None and matches_model(old[2], model))):
+                    continue
                 if mode == "analyze":
                     emit(phase="analyzing", file=path.name)
                     started = time.monotonic()

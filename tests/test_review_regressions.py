@@ -91,7 +91,6 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.window.start_date.date().toString("yyyy-MM-dd"), "2025-01-01")
         self.assertEqual(self.window.end_date.date().toString("yyyy-MM-dd"), "2025-12-31")
 
-    @unittest.expectedFailure
     def test_gui_worker_crash_is_reported_as_failure(self):
         self.window.finished(1, app.QProcess.CrashExit)
         self.assertRegex(self.window.status.text().lower(), r"crash|fail|error")
