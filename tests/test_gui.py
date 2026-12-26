@@ -31,6 +31,13 @@ from PIL import Image
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import QApplication
 import app, worker
+import time
+def wait_for_preview():
+    deadline = time.monotonic() + 5
+    while w.photo.source.isNull() and time.monotonic() < deadline:
+        q.processEvents()
+        time.sleep(0.005)
+    assert not w.photo.source.isNull(), w.status.text()
 with tempfile.TemporaryDirectory() as t:
     base = Path(t).resolve()
     with patch.object(app, 'BASE', base):
@@ -62,7 +69,7 @@ with tempfile.TemporaryDirectory() as t:
         q.processEvents()
         assert w.list.count() == 3
         assert w.list.currentRow() == 0
-        assert not w.photo.source.isNull()
+        wait_for_preview()
         w.next_photo.click()
         assert w.list.currentRow() == 1
         w.choice_buttons[0].click()
@@ -84,7 +91,7 @@ with tempfile.TemporaryDirectory() as t:
         w.resize(740, 540)
         q.processEvents()
         assert not w.heading.isVisible()
-        assert not w.photo.source.isNull()
+        wait_for_preview()
         w.close()
         q.processEvents()
 """

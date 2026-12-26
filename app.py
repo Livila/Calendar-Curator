@@ -19,10 +19,8 @@ from PySide6.QtCore import QProcess, QTimer, Qt, QSettings
 from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence, QActionGroup
 from PySide6.QtWidgets import (QSizePolicy, QDateEdit, QCheckBox, QMenuBar, QInputDialog, QSplitter, QToolButton, QStackedWidget, QScrollArea, QFrame, QGridLayout)
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
-import pillow_heif
-from PIL import Image, ImageOps
+from gallery_images import ImageQueue, Photo
 from worker import thumbnail_path, DEFAULT_MODEL, connect as initialize_database
-pillow_heif.register_heif_opener()
 BASE = data_base(__file__)
 
 def worker_command(arguments):
@@ -325,6 +323,8 @@ class Window(QWidget):
         preview_layout = QVBoxLayout(preview_panel)
         preview_layout.setContentsMargins(6, 0, 0, 0)
         self.photo = PhotoPreview()
+        self.previews = ImageQueue(self)
+        self.previews.ready.connect(self.preview_ready)
         self.photo.setObjectName("preview")
         preview_layout.addWidget(self.photo, 1)
         self.photo_title = QLabel("Photo preview")
@@ -928,6 +928,7 @@ class Window(QWidget):
             mark = {1:"★ ",-1:"Excluded · ",0:""}[choice]
             item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
             item.setData(Qt.UserRole,path)
+            item.setData(Qt.UserRole + 1, signature)
             thumb = thumbnail_path(path, signature)
             if thumb.exists(): item.setIcon(QIcon(str(thumb)))
             self.list.addItem(item)
@@ -955,6 +956,7 @@ class Window(QWidget):
 
     def preview(self,item,previous=None):
         if not item:
+            self.previews.replace()
             self.photo.clear_image()
             self.details.clear()
             self.photo_title.setText("Photo preview")
@@ -968,24 +970,16 @@ class Window(QWidget):
             self.details.setText(" · ".join(v for v in (*details[:2], warning) if v))
         else:
             self.details.clear()
-        try:
-            original = project_store.photo_path(item.data(Qt.UserRole))
-            if project_store.local_path(original) != original:
-                raise ValueError("Preview refused a linked original.")
-            with Image.open(original) as im:
-                im.thumbnail((1200,800))
-                im = ImageOps.exif_transpose(im).convert("RGB")
-                import io
-                b = io.BytesIO()
-                im.save(b,"PNG")
-                pix = QPixmap()
-                pix.loadFromData(b.getvalue())
-                self.photo.set_image(pix)
-        except Exception as e:
-            self.photo.clear_image()
-            self.status.setText(str(e))
+        self.photo.clear_image()
+        self.previews.replace([Photo(item.data(Qt.UserRole), item.data(Qt.UserRole + 1))])
         for button in self.choice_buttons:
             button.setEnabled(True)
+
+    def preview_ready(self, photo, image, error):
+        if error:
+            self.status.setText(error)
+        else:
+            self.photo.set_image(QPixmap.fromImage(image))
 
     def choose(self,c):
         item = self.list.currentItem()
@@ -1012,6 +1006,7 @@ class Window(QWidget):
             self.status.setText(f"Export failed: {exc}")
 
     def closeEvent(self,event):
+        self.previews.close()
         if getattr(self,"comparison",None) and self.comparison.state()!=QProcess.NotRunning:
             self.comparison.kill()
             self.comparison.waitForFinished(1000)
