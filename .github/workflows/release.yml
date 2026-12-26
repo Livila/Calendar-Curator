@@ -122,41 +122,4 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           USE_PR: ${{ vars.RELEASE_README_PR }}
-        run: |
-          if git diff --quiet -- README.md; then
-            echo "Downloads are already up to date."
-            exit 0
-          fi
-          title="Update release downloads to $VERSION"
-          base=$(git rev-parse HEAD)
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- README.md
-          git commit -m "$title" -- README.md
-          if [[ "$USE_PR" != "true" ]] && git push origin HEAD:refs/heads/main; then
-            exit 0
-          fi
-          git fetch origin main
-          if [[ "$(git rev-parse FETCH_HEAD)" != "$base" ]]; then
-            echo "::error::main changed during the update. Retry the downloads job."
-            exit 1
-          fi
-          branch="release-downloads/v$VERSION"
-          existing=$(gh pr list --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
-          if [[ -n "$existing" ]]; then
-            echo "Review the existing downloads pull request at $existing"
-            exit 0
-          fi
-          # A previous attempt may have pushed the branch before PR creation failed.
-          remote=$(git ls-remote --heads origin "refs/heads/$branch")
-          if [[ -z "$remote" ]]; then
-            git push origin "HEAD:refs/heads/$branch"
-          else
-            git fetch origin "refs/heads/$branch"
-            if ! git diff --quiet HEAD FETCH_HEAD; then
-              echo "::error::Existing downloads branch differs. Review it before retrying."
-              exit 1
-            fi
-          fi
-          gh pr create --base main --head "$branch" --title "$title" \
-            --body "Update the download links for the published Calendar Curator $VERSION release."
+        run: python -m scripts.publish_readme

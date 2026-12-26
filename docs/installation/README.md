@@ -206,7 +206,7 @@ Automatic tags are unsigned and the workflow never moves them. To check a source
 
 ### Repository permissions
 
-The workflow uses GitHub's built-in token. Repository rules must permit the release job to create version tags and publish releases. The downloads job tries to push a README-only commit to `main`. If that push is blocked and the branch has not advanced, it tries to open a pull request.
+The workflow uses GitHub's built-in token. Repository rules must permit the release job to create version tags and publish releases. The downloads job uses [GitHub's signed commit API](https://github.blog/changelog/2021-09-13-a-simpler-api-for-authoring-commits/) for README updates by `github-actions[bot]`. It checks the signature returned by GitHub. No personal signing key is needed. If direct commits to `main` are blocked and the branch has not advanced, the job tries to open a pull request using the same signed commit API.
 
 For protected branches, set the Actions repository variable `RELEASE_README_PR` to `true` to go straight to a pull request. Allow Actions to create pull requests under **Settings → Actions → General → Workflow permissions** if permitted by your repository policy. Review and merge the pull request to finish the update. The workflow never approves it. See [GitHub's Actions permission settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#preventing-github-actions-from-creating-or-approving-pull-requests).
 
