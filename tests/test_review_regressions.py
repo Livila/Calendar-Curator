@@ -1,0 +1,97 @@
+"""Exercise the same temporary project through the GUI and CLI."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+import app
+import worker
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        environment = patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"})
+        environment.start()
+        cls.addClassCleanup(environment.stop)
+        cls.qt = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        for target in (patch.object(app, "BASE", self.root),
+                       patch.object(worker, "DATA", self.root / "data"),
+                       patch.dict(os.environ, {"CALENDAR_CURATOR_HOME": str(self.root)})):
+            target.start()
+            self.addCleanup(target.stop)
+        self.window = app.Window()
+        self.addCleanup(self.qt.processEvents)
+        self.addCleanup(self.window.close)
+        self.window.year.setValue(2024)
+        self.destination = self.root / "export"
+        self.destination.mkdir()
+        with closing(worker.connect()) as db:
+            for name, date, choice, score in [
+                ("favorite", "2024-01-01", 1, None),
+                ("ranked", "2024-01-02", 0, 9),
+                ("excluded", "2024-01-03", -1, 10),
+                ("outside", "2023-12-31", 1, 8),
+            ]:
+                photo = self.root / (name + ".jpg")
+                Image.new("RGB", (20, 20), "red").save(photo)
+                db.execute("INSERT INTO photos(path,stamp,month,capture_date,choice,score) "
+                           "VALUES(?,?,?,?,?,?)", (str(photo), worker.stamp(photo),
+                                                  date[:7], date, choice, score))
+            db.commit()
+
+    def export_gui(self, shortlist=True):
+        with patch.object(app.QFileDialog, "getExistingDirectory", return_value=str(self.destination)):
+            self.window.export(shortlist)
+
+    def assert_current_year_export(self, destination):
+        files = sorted(path.relative_to(destination).as_posix() for path in destination.rglob("*.jpg"))
+        self.assertEqual(files, ["2024-01/favorite.jpg", "2024-01/ranked.jpg"])
+        for name in files:
+            self.assertEqual((destination / name).read_bytes(), (self.root / Path(name).name).read_bytes())
+
+    def test_cli_exports_year_with_unscored_favorites_and_without_exclusions(self):
+        output = self.root / "cli-output"
+        subprocess.run([sys.executable, "-m", "calendar_curator", str(self.root), str(output),
+                        "--action", "export", "--year", "2024", "--project", str(self.window.project_dir)],
+                       check=True, timeout=30, cwd=Path(app.__file__).parent)
+        self.assert_current_year_export(output)
+
+    @unittest.expectedFailure
+    def test_gui_export_respects_selected_year(self):
+        self.export_gui()
+        self.assert_current_year_export(self.destination)
+
+    @unittest.expectedFailure
+    def test_gui_reports_missing_original_instead_of_counting_it(self):
+        with closing(worker.connect()) as db:
+            db.execute("DELETE FROM photos WHERE month='2023-12'")
+            db.commit()
+        (self.root / "favorite.jpg").unlink()
+        self.export_gui(shortlist=False)
+        self.assertFalse(list(self.destination.rglob("*.jpg")))
+        self.assertRegex(self.window.status.text().lower(), r"missing|skipped|unavailable")
+
+    @unittest.expectedFailure
+    def test_gui_custom_dates_follow_year_change(self):
+        self.window.year.setValue(2025)
+        self.window.period.setCurrentIndex(2)
+        self.assertEqual(self.window.start_date.date().toString("yyyy-MM-dd"), "2025-01-01")
+        self.assertEqual(self.window.end_date.date().toString("yyyy-MM-dd"), "2025-12-31")
+
+    @unittest.expectedFailure
+    def test_gui_worker_crash_is_reported_as_failure(self):
+        self.window.finished(1, app.QProcess.CrashExit)
+        self.assertRegex(self.window.status.text().lower(), r"crash|fail|error")
