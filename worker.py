@@ -64,20 +64,45 @@ def near_duplicate(a, b, threshold=5):
         return False
     return (int(a, 16) ^ int(b, 16)).bit_count() <= threshold
 
-def verify_local_model(model=DEFAULT_MODEL):
-    if not model or "cloud" in model.lower():
-        raise RuntimeError("Cloud models are disabled")
-    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=15)
+def _ollama_request(endpoint, payload=None, timeout=15):
+    # Direct connection only. Never follow redirects or use proxy settings.
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=timeout)
     try:
-        conn.request("POST", "/api/show", json.dumps({"model":model}), {"Content-Type":"application/json"})
+        if payload is None:
+            conn.request("GET", endpoint)
+        else:
+            conn.request("POST", endpoint, json.dumps(payload), {"Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
-            raise RuntimeError("Local model not available")
-        info = json.loads(response.read())
-        if info.get("remote_model") or info.get("remote_host") or not info.get("model_info"):
-            raise RuntimeError("Refusing model without local model metadata")
+            raise RuntimeError(f"Local Ollama returned {response.status} for {endpoint}")
+        result = json.loads(response.read())
+        if not isinstance(result, dict):
+            raise RuntimeError("Invalid local Ollama response")
+        return result
     finally:
         conn.close()
+
+
+def _local_candidate(model, info):
+    return (isinstance(model, str) and bool(model.strip()) and "cloud" not in model.lower()
+            and not info.get("remote_model") and not info.get("remote_host"))
+
+
+def verify_local_model(model=DEFAULT_MODEL):
+    if not _local_candidate(model, {}):
+        raise RuntimeError("Cloud or unnamed models are disabled")
+    info = _ollama_request("/api/show", {"model": model})
+    metadata = info.get("model_info")
+    if not _local_candidate(model, info) or not isinstance(metadata, dict) or not metadata:
+        raise RuntimeError("Refusing model without local model metadata")
+
+
+def _chat(body):
+    # A model tag can be changed while a long analysis is in progress.
+    verify_local_model(body["model"])
+    response = _ollama_request("/api/chat", body, INFERENCE_TIMEOUT)
+    return json.loads(response["message"]["content"])
+
 
 def matches_model(stored, model):
     # Preserve the prompt hash of the result while reusing previously reviewed scores.
@@ -89,20 +114,12 @@ def local_score(image, model=DEFAULT_MODEL, prompt=None):
     image.convert("RGB").save(buf, "JPEG", quality=85)
     schema = {"type":"object","properties":{"score":{"type":"integer","minimum":0,"maximum":10},"description":{"type":"string"},"reason":{"type":"string"}},"required":["score","description","reason"]}
     body = {"model":model,"stream":False,"think":False,"keep_alive":MODEL_KEEP_ALIVE,"format":schema,"options":{"temperature":0},"messages":[{"role":"user","content":(prompt or prompts.read(DATA)) + " Return a score from 0 to 10, a brief description and a reason. Follow the required JSON schema.","images":[base64.b64encode(buf.getvalue()).decode()]}]}
-    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=INFERENCE_TIMEOUT)
-    try:
-        conn.request("POST", "/api/chat", json.dumps(body), {"Content-Type":"application/json"})
-        response = conn.getresponse()
-        raw = response.read()
-        if response.status != 200:
-            raise RuntimeError(f"Ollama returned {response.status}: {raw[:300]!r}")
-        result = json.loads(json.loads(raw)["message"]["content"])
-        score = int(result["score"])
-        if not 0 <= score <= 10:
-            raise ValueError("Invalid score")
-        return score, str(result["description"]), str(result["reason"])
-    finally:
-        conn.close()
+    result = _chat(body)
+    score = int(result["score"])
+    if not 0 <= score <= 10:
+        raise ValueError("Invalid score")
+    return score, str(result["description"]), str(result["reason"])
+
 
 def image_date(image, path):
     exif = image.getexif()
@@ -288,27 +305,18 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
     db.close()
 
 def list_models():
-    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=10)
     try:
-        conn.request("GET", "/api/tags")
-        response = conn.getresponse()
-        if response.status != 200: raise RuntimeError(f"Ollama returned {response.status}")
-        models = json.loads(response.read()).get("models", [])
-        names = [m["name"] for m in models if m.get("name") and
-                 "cloud" not in m["name"].lower() and not m.get("remote_model") and not m.get("remote_host")]
-        print(json.dumps({"models": names}), flush=True)
+        models = _ollama_request("/api/tags", timeout=10).get("models", [])
+        emit(models=[m["name"] for m in models if _local_candidate(m.get("name"), m)])
     except Exception as exc:
-        print(json.dumps({"error": str(exc)}), flush=True)
-    finally:
-        conn.close()
+        emit(error=str(exc))
+
 
 def test_prompt(path, model, prompt):
-    verify_local_model(model)
     with Image.open(path) as image:
         return local_score(ImageOps.exif_transpose(image), model, prompt)
 
 def compare_month(paths, model=DEFAULT_MODEL):
-    verify_local_model(model)
     if not 2 <= len(paths) <= 5:
         raise ValueError("Compare between 2 and 5 photos.")
     images = []
@@ -326,17 +334,11 @@ def compare_month(paths, model=DEFAULT_MODEL):
             "messages":[{"role":"user","content":prompts.read(DATA) +
             " Compare these images in order, numbered from 1. Rank all image numbers from best to worst for a varied calendar. Explain your choices briefly.",
             "images":images}]}
-    conn = http.client.HTTPConnection("127.0.0.1",11434,timeout=INFERENCE_TIMEOUT)
-    try:
-        conn.request("POST","/api/chat",json.dumps(body),{"Content-Type":"application/json"})
-        response = conn.getresponse()
-        if response.status != 200: raise RuntimeError(f"Ollama returned {response.status}")
-        result = json.loads(json.loads(response.read())["message"]["content"])
-        if sorted(result["ranking"]) != list(range(1,len(paths)+1)):
-            raise ValueError("Invalid comparison ranking")
-        return result
-    finally:
-        conn.close()
+    result = _chat(body)
+    if sorted(result["ranking"]) != list(range(1, len(paths)+1)):
+        raise ValueError("Invalid comparison ranking")
+    return result
+
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--prompt-test"]:
