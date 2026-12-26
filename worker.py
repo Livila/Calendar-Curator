@@ -31,6 +31,12 @@ EXTRA_COLUMNS = {
 }
 
 
+PHOTO_INDEXES = {
+    "photos_visible_month": "month, score DESC, path",
+    "photos_visible_date": "capture_date",
+}
+
+
 def connect(folder=None):
     folder = Path(folder) if folder is not None else DATA
     folder = project_store.local_path(folder)
@@ -41,6 +47,8 @@ def connect(folder=None):
     try:
         db.execute("PRAGMA trusted_schema=OFF")
         columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
+        indexes = {row[1] for row in db.execute("PRAGMA index_list(photos)")}
+        upgrade = not EXTRA_COLUMNS.keys() <= columns or not PHOTO_INDEXES.keys() <= indexes
         if not columns:
             if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
                 raise ValueError("Unrecognized calendar database.")
@@ -48,7 +56,7 @@ def connect(folder=None):
             db.execute(f"CREATE TABLE photos ({fields})")
         elif not BASE_COLUMNS.keys() <= columns:
             raise ValueError("Incomplete photos table. Restore a project backup.")
-        elif not EXTRA_COLUMNS.keys() <= columns:
+        elif upgrade:
             # SQLite backup includes committed WAL data. A failed backup cancels the upgrade.
             backups = folder / "backups"
             backups.mkdir(exist_ok=True)
@@ -56,11 +64,15 @@ def connect(folder=None):
             backup.touch(exist_ok=False)
             with closing(sqlite3.connect(backup)) as target:
                 db.backup(target)
+        if upgrade:
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
                 for name, spec in EXTRA_COLUMNS.items():
                     if name not in columns:
                         db.execute(f"ALTER TABLE photos ADD COLUMN {name} {spec}")
+                for name, fields in PHOTO_INDEXES.items():
+                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON photos ({fields}) WHERE missing=0")
         db.execute("PRAGMA journal_mode=WAL")
         return db
     except Exception:
