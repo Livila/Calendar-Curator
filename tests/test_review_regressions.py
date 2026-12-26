@@ -174,3 +174,30 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertTrue(work.adjusted(10, 10, -10, -10).contains(self.window.frameGeometry()))
         self.window.fit_startup_window(QRect(0, 30, 800, 500))
         self.assertGreaterEqual(self.window.frameGeometry().top(), 40)
+
+    def test_quick_review_progress_and_cli_cache_reuse(self):
+        import pillow_heif
+        source = self.root / "incoming"
+        source.mkdir()
+        exif = Image.Exif()
+        exif[36867] = "2024:07:05 12:00:00"
+        image = Image.new("RGB", (160, 120), "green")
+        path = source / "original.heic"
+        pillow_heif.from_pillow(image).save(path, exif=exif.tobytes())
+        self.window.folder.setText(str(source))
+        self.window.start("quick")
+        self.assertTrue(self.window.proc.waitForFinished(30000))
+        self.qt.processEvents()
+        self.assertFalse(self.window.last_error)
+        self.assertEqual(self.window.analyzed, 1)
+        self.assertEqual(self.window.progress.value(), 100)
+        self.assertIn("00:00:00", self.window.eta_label.text())
+        with closing(worker.connect()) as db:
+            score = db.execute("SELECT quick_score FROM photos WHERE path=?", (str(path),)).fetchone()[0]
+            self.assertIsNotNone(score)
+        result = subprocess.run(
+            [sys.executable, "-m", "calendar_curator", str(source), "--action", "quick",
+             "--year", "2024", "--project", str(self.window.project_dir)],
+            capture_output=True, check=True, timeout=30)
+        self.assertIn(b"Remaining 0", result.stdout)
+        self.assertNotIn(b"Average", result.stdout)  # No new scoring events.
