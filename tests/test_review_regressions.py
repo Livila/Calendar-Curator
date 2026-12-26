@@ -163,3 +163,14 @@ class ReviewRegressionTests(unittest.TestCase):
             self.export_gui()
         self.assertIn("Export failed", self.window.status.text())
         self.assertFalse((self.root/"favorite_1.jpg").exists())
+
+    def test_startup_frame_fits_small_secondary_monitor(self):
+        from PySide6.QtCore import QRect
+        work = QRect(-1280, 40, 1280, 680)
+        self.window.show()
+        self.qt.processEvents()
+        self.window.fit_startup_window(work)
+        self.qt.processEvents()
+        self.assertTrue(work.adjusted(10, 10, -10, -10).contains(self.window.frameGeometry()))
+        self.window.fit_startup_window(QRect(0, 30, 800, 500))
+        self.assertGreaterEqual(self.window.frameGeometry().top(), 40)

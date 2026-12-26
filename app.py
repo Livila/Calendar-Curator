@@ -71,7 +71,6 @@ class Window(QWidget):
         icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         self.setWindowIcon(QIcon(str(icon_root / "assets" / "calendar.png")))
         self.setWindowTitle("Calendar Curator")
-        self.resize(1000,700)
         self.proc = QProcess(self)
         self.proc.readyReadStandardOutput.connect(self.output)
         self.proc.finished.connect(self.finished)
@@ -388,6 +387,19 @@ class Window(QWidget):
         for signal in (self.folder.textChanged, self.year.valueChanged, self.limit.valueChanged,
                        self.use_quick.toggled, self.quick_limit.valueChanged, self.model.currentTextChanged):
             signal.connect(lambda *args: self.save_timer.start())
+
+    def fit_startup_window(self, work_area):
+        """Use the actual native frame, including the Windows title bar and borders."""
+        if self.isMaximized() or self.isFullScreen():
+            return
+        frame = self.frameGeometry()
+        border = frame.size() - self.size()
+        usable = work_area.adjusted(12, 12, -12, -12)
+        self.resize(self.size().boundedTo(usable.size() - border))
+        # Keep the title bar accessible even if the minimum size exceeds the screen.
+        frame = self.frameGeometry()
+        self.move(usable.x() + max(0, (usable.width() - frame.width()) // 2),
+                  usable.y() + max(0, (usable.height() - frame.height()) // 2))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1022,6 +1034,8 @@ def main():
         QMessageBox.critical(None, "Cannot open project", str(exc))
         return 1
     w.show()
+    if sys.platform == "win32":
+        w.fit_startup_window(w.screen().availableGeometry())
     return app.exec()
 
 if __name__ == "__main__":
