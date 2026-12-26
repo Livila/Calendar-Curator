@@ -131,8 +131,7 @@ def main():
             return
         output = args.output or Path.cwd()/datetime.now().strftime("CalendarSelections_%Y-%m-%d_%H-%M-%S")
         if output.exists(): parser.error("Export folder must be new.")
-        output.mkdir(parents=True)
-        print(selection.export(rows, output))
+        print(selection.export(rows, output, folder))
         print("Export folder:", output.resolve())
         return
     if args.action in ("prompt","test-prompt","compare"):

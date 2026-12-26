@@ -5,7 +5,8 @@ from pathlib import Path
 import shutil
 from typing import NamedTuple
 
-from worker import near_duplicate
+import project_store
+from worker import near_duplicate, stamp
 
 
 class Photo(NamedTuple):
@@ -74,23 +75,52 @@ class Scope:
                 yield photo
 
 
-def export(photos, destination):
-    copied = skipped = 0
+def _copy_original(source, folder):
+    # Exclusive creation also protects existing files and dangling symbolic links.
+    index = 0
+    while True:
+        target = folder / (source.name if not index else f"{source.stem}_{index}{source.suffix}")
+        try:
+            output = target.open("xb")
+        except FileExistsError:
+            index += 1
+            continue
+        break
+    try:
+        with output, source.open("rb") as original:
+            shutil.copyfileobj(original, output)
+        shutil.copystat(source, target)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+
+
+def export(photos, destination, project):
+    destination = project_store.local_path(destination)
+    if destination.is_relative_to(project.resolve()):
+        raise ValueError("Choose an export destination outside the project data folder.")
+    # Validate the entire selection before creating any monthly directories.
+    plan = []
+    skipped = 0
     for photo in photos:
-        source = Path(photo.path)
-        if not source.is_file():
+        project_store.check_month(photo.month)
+        folder = destination / photo.month
+        if folder.is_symlink() or folder.resolve() != folder:
+            raise ValueError("The monthly export folder must not be a link.")
+        if folder.exists() and not folder.is_dir():
+            raise ValueError(f"{photo.month} already exists as a file.")
+        source = project_store.photo_path(photo.path)
+        if source.is_symlink() or project_store.local_path(source) != source:
+            raise ValueError("Export refused a linked original.")
+        if not source.is_file() or stamp(source) != photo.stamp:
             skipped += 1
             continue
-        folder = destination / photo.month
+        plan.append((source, folder))
+    destination.mkdir(parents=True, exist_ok=True)
+    for source, folder in plan:
         folder.mkdir(exist_ok=True)
-        target = folder / source.name
-        index = 1
-        while target.exists():
-            target = folder / f"{source.stem}_{index}{source.suffix}"
-            index += 1
-        shutil.copy2(source, target)
-        copied += 1
-    message = f"Exported {copied} photos"
+        _copy_original(source, folder)
+    message = f"Exported {len(plan)} photos"
     if skipped:
-        message += f" · Skipped {skipped} missing originals"
+        message += f" \u00b7 Skipped {skipped} missing or changed originals. Rescan to update."
     return message

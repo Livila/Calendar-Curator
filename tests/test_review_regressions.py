@@ -126,3 +126,40 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.window.project_dir, original)
         self.assertEqual(worker.DATA, original)
         self.assertEqual(app.project_store.active_project(self.root), original)
+
+    def test_existing_original_is_never_overwritten(self):
+        target = self.destination / "2024-01" / "favorite.jpg"
+        target.parent.mkdir()
+        target.write_bytes(b"existing file")
+        self.export_gui(shortlist=False)
+        self.assertEqual(target.read_bytes(), b"existing file")
+        self.assertEqual((target.parent/"favorite_1.jpg").read_bytes(),
+                         (self.root/"favorite.jpg").read_bytes())
+
+    def test_export_skips_replaced_original_until_rescan(self):
+        (self.root/"favorite.jpg").write_bytes(b"changed")
+        self.export_gui(shortlist=False)
+        self.assertIn("Skipped 1", self.window.status.text())
+        self.assertFalse(list(self.destination.rglob("*.jpg")))
+
+    def test_export_rejects_bad_month_before_copying(self):
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET month='2024-01/../../outside' WHERE choice=1")
+            db.commit()
+        self.export_gui()
+        self.assertIn("Export failed", self.window.status.text())
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_export_refuses_linked_month_folder(self):
+        try:
+            (self.destination/"2024-01").symlink_to(self.root, target_is_directory=True)
+        except OSError:
+            # Standard Windows accounts can lack permission to create a real symlink.
+            original = Path.is_symlink
+            month = self.destination / "2024-01"
+            with patch.object(Path, "is_symlink", lambda path: path == month or original(path)):
+                self.export_gui()
+        else:
+            self.export_gui()
+        self.assertIn("Export failed", self.window.status.text())
+        self.assertFalse((self.root/"favorite_1.jpg").exists())

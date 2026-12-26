@@ -998,7 +998,7 @@ class Window(QWidget):
                 return
             with self.db() as db:
                 rows = list(scope.select(db, self.limit.value() if include_shortlist else 0, favorites=True))
-            self.status.setText(selection.export(rows, Path(dest)))
+            self.status.setText(selection.export(rows, Path(dest), self.project_dir))
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.status.setText(f"Export failed: {exc}")
 
