@@ -32,7 +32,7 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import QApplication
 import app, worker
 with tempfile.TemporaryDirectory() as t:
-    base = Path(t)
+    base = Path(t).resolve()
     with patch.object(app, 'BASE', base):
         q = QApplication([])
         w = app.Window()
