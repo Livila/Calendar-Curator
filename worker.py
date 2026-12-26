@@ -94,8 +94,11 @@ def _thumbnail_file(path, signature):
     return DATA / "thumbnails" / (key+".jpg")
 
 def stamp(path):
-    s = path.stat()
-    return f"{s.st_size}:{s.st_mtime_ns}"
+    return _signature(path.stat())
+
+
+def _signature(info):
+    return f"{info.st_size}:{info.st_mtime_ns}"
 
 DEFAULT_MODEL = "qwen3-vl:4b"
 # Local inference can take several minutes on CPU or during model loading.
@@ -228,60 +231,52 @@ class Candidate(NamedTuple):
 
 
 def photo_files(root):
-    # Prune the project directory before walking its thumbnail cache. Do not follow
-    # symlinks or redirected directories (including Windows directory junctions).
+    # Reuse directory entry metadata, especially on Windows. Do not descend into
+    # project caches, symbolic links or redirected directories such as junctions.
     project = DATA.resolve()
-
-    def report(error):
-        emit(error=f"Cannot scan folder: {error}")
-
-    for directory, subdirs, names in os.walk(root, onerror=report):
-        folder = Path(directory)
-        if folder.is_relative_to(project):
-            subdirs.clear()
-            continue
-        for name in subdirs.copy():
-            child = folder / name
-            try:
-                if child == project or child.is_symlink() or child.resolve() != child:
-                    subdirs.remove(name)
-            except (OSError, RuntimeError) as exc:
-                subdirs.remove(name)
-                report(exc)
-        for name in names:
-            path = folder / name
-            if path.suffix.lower() not in project_store.PHOTO_EXTENSIONS:
+    folders = [root]
+    while folders:
+        folder = folders.pop()
+        try:
+            if folder.is_relative_to(project) or folder.resolve() != folder:
                 continue
-            try:
-                if not path.is_symlink() and path.is_file():
-                    yield path
-            except OSError as exc:
-                report(exc)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            folders.append(Path(entry.path))
+                        elif (os.path.splitext(entry.name)[1].lower() in project_store.PHOTO_EXTENSIONS
+                              and entry.is_file(follow_symlinks=False)):
+                            info = entry.stat(follow_symlinks=False)
+                            yield Path(entry.path), _signature(info)
+                    except OSError as exc:
+                        emit(error=f"Cannot scan {entry.name}: {exc}")
+        except (OSError, RuntimeError) as exc:
+            emit(error=f"Cannot scan folder {folder}: {exc}")
 
 
 def inventory(db, root, year, mode):
     files = photo_files(root)
     while batch := list(islice(files, 400)):
-        keys = [str(path) for path in batch]
+        keys = [str(path) for path, _ in batch]
         placeholders = ",".join("?" for _ in keys)
         rows = db.execute(
             "SELECT path,stamp,month,capture_date,fingerprint,choice,score,model,quick_score,missing "
             f"FROM photos WHERE path IN ({placeholders})", keys)
         records = {key: CachedPhoto(*values) for key, *values in rows}
-        for path, key in zip(batch, keys):
+        for (path, signature), key in zip(batch, keys):
             old = records.get(key)
             choice = old.choice if old else 0
             if mode == "analyze" and choice == -1:
                 continue
             try:
-                signature = stamp(path)
                 cached = old if old and old.stamp == signature else None
                 if cached:
                     if not cached.month.startswith(f"{year}-"):
                         continue
                 elif mode == "analyze":
                     # Ranked analysis needs year membership before limiting candidates.
-                    with Image.open(path) as image:
+                    with _open_original(Candidate(path, signature, None, choice)) as image:
                         if image_date(image, path)[0].year != year:
                             continue
                 yield Candidate(path, signature, cached, choice)
