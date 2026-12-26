@@ -1,6 +1,6 @@
 """Shared gallery, shortlist and export rules."""
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import shutil
 from typing import NamedTuple
@@ -44,9 +44,15 @@ class Scope:
         if self.period == "range":
             return "missing=0 AND capture_date BETWEEN ? AND ?", (self.start, self.end)
         # Filter by the capture year before grouping by Monday, even on January 1.
-        predicate = "missing=0 AND month LIKE ?"
-        args = (f"{self.year:04d}-%",)
+        predicate = "missing=0 AND month BETWEEN ? AND ?"
+        args = (f"{self.year:04d}-01", f"{self.year:04d}-12")
         if self.period == "week":
+            if selected is not None:
+                monday = date.fromisoformat(selected)
+                sunday = monday + timedelta(days=6)
+                return "missing=0 AND capture_date BETWEEN ? AND ?", (
+                    max(selected, f"{self.year:04d}-01-01"),
+                    min(sunday.isoformat(), f"{self.year:04d}-12-31"))
             predicate += " AND capture_date IS NOT NULL"
         if selected is not None:
             predicate += f" AND {self.group} = ?"
@@ -60,8 +66,13 @@ class Scope:
 
     def select(self, db, limit, *, favorites=False, selected=None):
         predicate, args = self.where(selected)
+        if limit <= 0 and not favorites:
+            return
+        eligible = "choice != -1 AND score IS NOT NULL"
+        if favorites:
+            eligible = f"({eligible} OR choice=1)" if limit > 0 else "choice=1"
         query = (f"SELECT path,stamp,score,choice,fingerprint,month,{self.group} FROM photos "
-                 f"WHERE {predicate} AND choice != -1 AND (score IS NOT NULL OR choice=1) "
+                 f"WHERE {predicate} AND {eligible} "
                  "ORDER BY score DESC,path")
         groups = {}
         for record in db.execute(query, args):
@@ -71,6 +82,8 @@ class Scope:
                     not any(near_duplicate(photo.fingerprint, fp) for fp in group)):
                 group.append(photo.fingerprint)
                 yield photo
+                if not favorites and len(group) == limit and (selected is not None or self.period == "range"):
+                    return
             elif favorites and photo.choice == 1:
                 yield photo
 
