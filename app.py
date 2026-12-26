@@ -85,6 +85,7 @@ class Window(QWidget):
         self.clock.timeout.connect(self.update_elapsed)
         self.stopping = False
         self.last_error = ""
+        self.unavailable = 0
         self.buf = ""
         self.resize(1120, 760)
         self.setMinimumSize(720, 520)
@@ -663,10 +664,9 @@ class Window(QWidget):
             return
         self.stopping = False
         self.last_error = ""
+        self.unavailable = 0
         self.buf = ""
         self.count = 0
-        self.stopping = False
-        self.last_error = ""
         self.proc.start(*worker_command([self.folder.text(), str(self.year.value()), mode, self.model.currentText(),
                                          str(self.quick_limit.value() if self.use_quick.isChecked() else 0)]))
         self.stop_button.setEnabled(True)
@@ -727,6 +727,8 @@ class Window(QWidget):
                         f"Average time per image {format_duration(average)} · last {len(self.timings)} analyzed")
                     self.analyzed += 1
                     self.update_eta()
+                elif "unavailable" in event:
+                    self.unavailable = event["unavailable"]
                 elif "error" in event:
                     self.clock.stop()
                     self.active_image = None
@@ -800,6 +802,7 @@ class Window(QWidget):
             message = "Finished with errors."
         else:
             message = "Worker finished."
+        if self.unavailable: message += f" Hidden unavailable originals: {self.unavailable}."
         if self.last_error: message += " Last error: " + self.last_error
         self.status.setText(message)
         self.stopping = False

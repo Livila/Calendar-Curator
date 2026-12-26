@@ -41,9 +41,9 @@ class Scope:
 
     def where(self, selected=None):
         if self.period == "range":
-            return "capture_date BETWEEN ? AND ?", (self.start, self.end)
+            return "missing=0 AND capture_date BETWEEN ? AND ?", (self.start, self.end)
         # Filter by the capture year before grouping by Monday, even on January 1.
-        predicate = "month LIKE ?"
+        predicate = "missing=0 AND month LIKE ?"
         args = (f"{self.year:04d}-%",)
         if self.period == "week":
             predicate += " AND capture_date IS NOT NULL"

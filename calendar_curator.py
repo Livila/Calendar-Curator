@@ -47,6 +47,8 @@ class ProgressWriter:
                     left = max(0, pending-self.done) if pending is not None and event.get("pass_type") != "quick" else event["remaining"]
                     message += f" · Average {format_duration(average)} · ETA {average*left:.0f}s"
                 print(message, file=sys.__stdout__, flush=True)
+            elif "unavailable" in event:
+                print("Hidden unavailable originals:", event["unavailable"], file=sys.__stdout__, flush=True)
             elif "error" in event:
                 self.errors += 1
                 print("Error:", event["error"], file=sys.__stdout__, flush=True)

@@ -70,3 +70,19 @@ class ScanRegressionTests(unittest.TestCase):
             self.scan()
             self.assertEqual(db.execute("SELECT choice,score,quick_score,model FROM photos").fetchone(),
                              (1, None, None, None))
+
+    def test_missing_original_leaves_gallery_and_returns_with_choice(self):
+        import selection
+        self.scan()
+        with closing(worker.connect()) as db:
+            db.execute("UPDATE photos SET choice=1")
+            db.commit()
+            original = self.photo.read_bytes()
+            self.photo.unlink()
+            self.assertIn({"unavailable": 1}, self.scan())
+            self.assertEqual(selection.Scope(2024).periods(db), [])
+            self.assertFalse(list(selection.Scope(2024).select(db, 5, favorites=True)))
+            self.photo.write_bytes(original)
+            self.scan()
+            self.assertEqual(selection.Scope(2024).periods(db), ["2024-02"])
+            self.assertEqual(db.execute("SELECT choice FROM photos").fetchone(), (1,))

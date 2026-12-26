@@ -2,7 +2,7 @@ from platform_paths import data_base
 import prompts
 import hashlib
 import base64
-import csv
+from contextlib import closing
 import http.client
 import io
 import json
@@ -20,17 +20,50 @@ pillow_heif.register_heif_opener()
 DEFAULT_DATA = data_base(__file__) / "data"
 DATA = Path(os.environ.get("CALENDAR_CURATOR_DATA", str(DEFAULT_DATA)))
 
-def connect():
-    DATA.mkdir(exist_ok=True)
-    db = sqlite3.connect(DATA / "calendar.db", timeout=15)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, stamp TEXT, month TEXT, date_source TEXT, score INTEGER, description TEXT, reason TEXT, choice INTEGER DEFAULT 0)")
-    columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
-    for name in ("fingerprint", "model", "quick_score", "capture_date"):
-        if name not in columns:
-            db.execute(f"ALTER TABLE photos ADD COLUMN {name} " + ("REAL" if name == "quick_score" else "TEXT"))
-    db.commit()
-    return db
+BASE_COLUMNS = {
+    "path": "TEXT PRIMARY KEY", "stamp": "TEXT", "month": "TEXT", "date_source": "TEXT",
+    "score": "INTEGER", "description": "TEXT", "reason": "TEXT", "choice": "INTEGER DEFAULT 0",
+}
+EXTRA_COLUMNS = {
+    "fingerprint": "TEXT", "model": "TEXT", "quick_score": "REAL", "capture_date": "TEXT",
+    "missing": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
+def connect(folder=None):
+    folder = Path(folder) if folder is not None else DATA
+    folder.mkdir(exist_ok=True)
+    path = folder / "calendar.db"
+    db = sqlite3.connect(path, timeout=15)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(photos)")}
+        if not columns:
+            if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise ValueError("Unrecognized calendar database.")
+            fields = ", ".join(f"{key} {spec}" for key, spec in (BASE_COLUMNS | EXTRA_COLUMNS).items())
+            db.execute(f"CREATE TABLE photos ({fields})")
+        elif not BASE_COLUMNS.keys() <= columns:
+            raise ValueError("Incomplete photos table. Restore a project backup.")
+        elif not EXTRA_COLUMNS.keys() <= columns:
+            # SQLite backup includes committed WAL data. A failed backup cancels the upgrade.
+            backups = folder / "backups"
+            backups.mkdir(exist_ok=True)
+            backup = backups / datetime.now().strftime("calendar-%Y%m%d-%H%M%S-%f.db")
+            backup.touch(exist_ok=False)
+            with closing(sqlite3.connect(backup)) as target:
+                db.backup(target)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                for name, spec in EXTRA_COLUMNS.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE photos ADD COLUMN {name} {spec}")
+        db.execute("PRAGMA journal_mode=WAL")
+        return db
+    except Exception:
+        db.close()
+        raise
+
 
 def thumbnail_path(path, signature):
     key = hashlib.sha256((str(path)+signature).encode("utf-8")).hexdigest()
@@ -139,7 +172,7 @@ def quick_review(folder, year, model=DEFAULT_MODEL):
     run(folder, year, "scan", model)
     root = Path(folder).resolve()
     db = connect()
-    rows = db.execute("SELECT path,stamp FROM photos WHERE month LIKE ? AND choice != -1 AND quick_score IS NULL",
+    rows = db.execute("SELECT path,stamp FROM photos WHERE missing=0 AND month LIKE ? AND choice != -1 AND quick_score IS NULL",
                       (str(year) + "-%",)).fetchall()
     rows = [(Path(p), sig) for p, sig in rows if Path(p).is_relative_to(root) and Path(p).is_file()
             and stamp(Path(p)) == sig]
@@ -179,6 +212,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
     extensions = {".jpg",".jpeg",".png",".webp",".heic",".heif",".tif",".tiff"}
     paths = []
     pending = 0
+    available = set()
     emit(phase="counting")
     for path in root.rglob("*"):
         if path.suffix.lower() not in extensions or not path.is_file():
@@ -237,11 +271,15 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
         failure = False
         try:
             key, sig = str(path), stamp(path)
-            old = db.execute("SELECT stamp,score,model,fingerprint FROM photos WHERE path=?", (key,)).fetchone()
+            old = db.execute("SELECT stamp,score,model,fingerprint,missing FROM photos WHERE path=?", (key,)).fetchone()
+            if old and old[4] and mode == "analyze":
+                with db:
+                    db.execute("UPDATE photos SET missing=0 WHERE path=?", (key,))
             # Avoid decoding large HEIC files again when the cached result is current.
             if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists() and db.execute(
                 "SELECT capture_date FROM photos WHERE path=?", (key,)).fetchone()[0]:
                 if mode == "scan" or (old[1] is not None and matches_model(old[2], model)):
+                    available.add(key)
                     continue
             with Image.open(path) as im:
                 date, origin = image_date(im, path)
@@ -268,6 +306,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                             reason=NULL, model=NULL, quick_score=NULL
                     """, (key, sig, month, origin, date.date().isoformat(), fingerprint(im)))
                 db.commit()
+                available.add(key)
                 if unchanged and (mode == "scan" or (old[1] is not None and matches_model(old[2], model))):
                     continue
                 if mode == "analyze":
@@ -302,6 +341,22 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             handled = processed + failed
             emit(phase="count", processed=processed, failed=failed, total=total,
                  remaining=total-handled, percent=round(100*handled/total) if total else 0)
+    if mode == "scan":
+        # Reconcile only the completed scan's folder and year. Keep decisions for returning files.
+        changes = []
+        unavailable = 0
+        for key, missing in db.execute("SELECT path,missing FROM photos WHERE month LIKE ?",
+                                       (f"{year}-%",)):
+            if not Path(key).is_relative_to(root):
+                continue
+            absent = int(key not in available)
+            unavailable += absent
+            if absent != missing:
+                changes.append((absent, key))
+        with db:
+            db.executemany("UPDATE photos SET missing=? WHERE path=?", changes)
+        if unavailable:
+            emit(unavailable=unavailable)
     db.close()
 
 def list_models():
