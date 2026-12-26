@@ -89,9 +89,9 @@ def thumbnail_path(path, signature):
     return _thumbnail_file(path, signature)
 
 
-def _thumbnail_file(path, signature):
+def _thumbnail_file(path, signature, *, project=None):
     key = hashlib.sha256((str(path)+signature).encode("utf-8")).hexdigest()
-    return DATA / "thumbnails" / (key+".jpg")
+    return (DATA if project is None else project) / "thumbnails" / (key+".jpg")
 
 def stamp(path):
     return _signature(path.stat())

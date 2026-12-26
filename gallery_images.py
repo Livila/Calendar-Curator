@@ -1,6 +1,7 @@
 """Bounded background image loading for the desktop gallery."""
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event
 
 from PIL import Image, ImageOps
@@ -15,22 +16,40 @@ import worker
 class Photo:
     path: str
     stamp: str
+    project: Path
+    thumbnail: bool = False
+
+
+def pixels(image, size, cancelled):
+    image.thumbnail(size)
+    if cancelled.is_set():
+        return None
+    rgb = ImageOps.exif_transpose(image).convert("RGB")
+    # Own the pixels independently of Pillow and the temporary byte buffer.
+    return QImage(rgb.tobytes(), rgb.width, rgb.height, 3 * rgb.width,
+                  QImage.Format_RGB888).copy()
 
 
 def decode(photo, cancelled):
     path = project_store.photo_path(photo.path)
+    if photo.thumbnail:
+        thumb = worker._thumbnail_file(photo.path, photo.stamp, project=photo.project)
+        if project_store.local_path(thumb) != thumb:
+            raise ValueError("Refusing a linked thumbnail.")
+        try:
+            with Image.open(thumb, formats=["JPEG"]) as image:
+                return pixels(image, (240, 180), cancelled)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            # A missing or corrupt scan cache need not prevent review.
+            if cancelled.is_set():
+                return None
+
     if project_store.local_path(path) != path:
         raise ValueError("Preview refused a linked original.")
     if worker.stamp(path) != photo.stamp:
         raise ValueError("Photo changed. Rescan the folder.")
     with Image.open(path) as image:
-        image.thumbnail((1200, 800))
-        if cancelled.is_set():
-            return None
-        rgb = ImageOps.exif_transpose(image).convert("RGB")
-        # Own the pixels independently of Pillow and the temporary byte buffer.
-        return QImage(rgb.tobytes(), rgb.width, rgb.height, 3 * rgb.width,
-                      QImage.Format_RGB888).copy()
+        return pixels(image, (240, 180) if photo.thumbnail else (1200, 800), cancelled)
 
 
 class _Results(QObject):

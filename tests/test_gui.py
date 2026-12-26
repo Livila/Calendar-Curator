@@ -60,7 +60,10 @@ with tempfile.TemporaryDirectory() as t:
             p = base / f'photo{i}.jpg'
             Image.new('RGB', (400, 300), (50+i*50, 100, 120)).save(p)
             sig = worker.stamp(p)
-            Image.new('RGB', (240, 180)).save(worker.thumbnail_path(p, sig))
+            if i == 0:
+                Image.new('RGB', (240, 180)).save(worker.thumbnail_path(p, sig))
+            elif i == 1:
+                worker.thumbnail_path(p, sig).write_bytes(b"broken")
             db.execute('INSERT INTO photos(path,stamp,month,date_source,score,description,capture_date) VALUES(?,?,?,?,?,?,?)',
                        (str(p),sig,'2026-07','EXIF',9-i,'Sample description','2026-07-12'))
         db.commit()
@@ -70,6 +73,13 @@ with tempfile.TemporaryDirectory() as t:
         assert w.list.count() == 3
         assert w.list.currentRow() == 0
         wait_for_preview()
+        deadline = time.monotonic() + 5
+        while any(w.list.item(i).icon().cacheKey() == w.placeholder.cacheKey() for i in range(3)):
+            assert time.monotonic() < deadline, "Missing thumbnails"
+            q.processEvents()
+            time.sleep(0.005)
+        assert w.list.item(0).icon().pixmap(32).toImage().pixelColor(10, 10).red() == 0
+        assert w.list.item(2).icon().pixmap(32).toImage().pixelColor(10, 10).red() > 120
         w.next_photo.click()
         assert w.list.currentRow() == 1
         w.choice_buttons[0].click()

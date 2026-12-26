@@ -20,7 +20,7 @@ from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence, QActionGroup
 from PySide6.QtWidgets import (QSizePolicy, QDateEdit, QCheckBox, QMenuBar, QInputDialog, QSplitter, QToolButton, QStackedWidget, QScrollArea, QFrame, QGridLayout)
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QSpinBox,QComboBox,QListWidget,QListWidgetItem,QMessageBox,QProgressBar)
 from gallery_images import ImageQueue, Photo
-from worker import thumbnail_path, DEFAULT_MODEL, connect as initialize_database
+from worker import DEFAULT_MODEL, connect as initialize_database
 BASE = data_base(__file__)
 
 def worker_command(arguments):
@@ -290,6 +290,12 @@ class Window(QWidget):
         self.list.setMovement(QListWidget.Static)
         self.list.setIconSize(QSize(150, 110))
         self.list.setWordWrap(True)
+        self.thumbnails = ImageQueue(self)
+        self.thumbnails.ready.connect(self.thumbnail_ready)
+        self.thumbnail_items = {}
+        placeholder = QPixmap(self.list.iconSize())
+        placeholder.fill(Qt.transparent)
+        self.placeholder = QIcon(placeholder)
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.currentItemChanged.connect(self.preview)
         self.review_shortcuts = []
@@ -861,7 +867,7 @@ class Window(QWidget):
     def reload(self):
         if not (self.project_dir/"calendar.db").exists():
             self.month.clear()
-            self.list.clear()
+            self.clear_gallery()
             self.page = self.total = 0
             self.page_label.setText("No photos")
             self.update_gallery_state()
@@ -886,8 +892,19 @@ class Window(QWidget):
         self.page = max(0, min(self.page + delta, max(0, (self.total-1)//100)))
         self.gallery()
 
-    def gallery(self, *args, preferred_path=None, fallback_row=0):
+    def clear_gallery(self):
+        self.thumbnails.replace()
+        self.thumbnail_items.clear()
+        self.previews.replace()
         self.list.clear()
+
+    def thumbnail_ready(self, photo, image, error):
+        item = self.thumbnail_items.get(photo)
+        if item is not None and not error:
+            item.setIcon(QIcon(QPixmap.fromImage(image)))
+
+    def gallery(self, *args, preferred_path=None, fallback_row=0):
+        self.clear_gallery()
         self.total = 0
         if not (self.project_dir / "calendar.db").exists():
             self.page_label.setText("No photos")
@@ -929,13 +946,14 @@ class Window(QWidget):
             item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
             item.setData(Qt.UserRole,path)
             item.setData(Qt.UserRole + 1, signature)
-            thumb = thumbnail_path(path, signature)
-            if thumb.exists(): item.setIcon(QIcon(str(thumb)))
+            item.setIcon(self.placeholder)
+            self.thumbnail_items[Photo(path, signature, self.project_dir, thumbnail=True)] = item
             self.list.addItem(item)
         if self.list.count():
             row = next((i for i in range(self.list.count()) if self.list.item(i).data(Qt.UserRole) == preferred_path),
                        min(max(0, fallback_row), self.list.count() - 1))
             self.list.setCurrentRow(row)
+            self.thumbnails.replace(self.thumbnail_items)
         self.update_gallery_state()
 
     def move_photo(self, delta):
@@ -971,7 +989,7 @@ class Window(QWidget):
         else:
             self.details.clear()
         self.photo.clear_image()
-        self.previews.replace([Photo(item.data(Qt.UserRole), item.data(Qt.UserRole + 1))])
+        self.previews.replace([Photo(item.data(Qt.UserRole), item.data(Qt.UserRole + 1), self.project_dir)])
         for button in self.choice_buttons:
             button.setEnabled(True)
 
@@ -1007,6 +1025,7 @@ class Window(QWidget):
 
     def closeEvent(self,event):
         self.previews.close()
+        self.thumbnails.close()
         if getattr(self,"comparison",None) and self.comparison.state()!=QProcess.NotRunning:
             self.comparison.kill()
             self.comparison.waitForFinished(1000)
