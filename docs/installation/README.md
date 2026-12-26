@@ -115,6 +115,22 @@ Calendar Curator checks local model metadata before sending previews to the loop
 
 Choose a folder and year, click Scan, optionally run Quick review, then Analyze / Resume. Stop saves completed results. Mark favorites and exclusions in the gallery before exporting.
 
+## Projects and upgrades
+
+New packaged installations keep project data and logs in your user account. The default project is in the `data` subfolder.
+
+| Platform | Application folder |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/calendar-curator` or `~/.local/share/calendar-curator` |
+| macOS | `~/Library/Application Support/CalendarCurator` |
+| Windows | `%LOCALAPPDATA%\CalendarCurator` |
+
+Source checkouts use the repository folder. Set `CALENDAR_CURATOR_HOME` to override the application folder. Use a private local folder outside cloud sync and network mounts.
+
+Older Windows builds kept `data` beside the executable. If the old project is still there, the app continues using it. When extracting an update elsewhere, use **Project → Import Project** to copy the old `data/project.json` project to a new permanent folder. Use **Open Project** for projects already stored elsewhere. Keep the old folder until you verify your choices. Project copies include settings, thumbnails and review data. They reference the originals in place.
+
+Before a database schema upgrade, Calendar Curator saves a dated SQLite snapshot in the project's `backups` folder. An unsuccessful backup stops the upgrade. To recover, close both interfaces, copy the project to a separate folder, set aside the copy's `calendar.db` and any `calendar.db-wal` and `calendar.db-shm` files, then copy the snapshot into that folder as `calendar.db`. Open the copied project to verify it. The snapshot contains private paths and results. It does not contain your original photos.
+
 ## Troubleshooting
 
 - If Ollama is unreachable, check that it is running and that port 11434 is available locally.
