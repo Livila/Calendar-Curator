@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Event
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QImage
 
 import project_store
@@ -21,6 +21,8 @@ class Photo:
 
 
 def pixels(image, size, cancelled):
+    if cancelled.is_set():
+        return None
     image.thumbnail(size)
     if cancelled.is_set():
         return None
@@ -116,23 +118,30 @@ class ImageQueue(QObject):
         self._prefetch = False
         self._pending = deque()
         self._active = False
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.timeout.connect(self._start)
         self._closed = False
         self._cancelled = Event()
         # A running task retains this independent sender even after the window closes.
         self._results = _Results()
         self._results.finished.connect(self._finished, Qt.QueuedConnection)
 
-    def replace(self, photos=(), *, prefetch=False):
+    def replace(self, photos=(), *, prefetch=False, delay=0):
         if self._closed:
             return
         self._cancelled.set()
         self._cancelled = Event()
         self._prefetch = prefetch
         self._pending = deque(photos)
-        self._start()
+        self._delay.stop()
+        if delay and self._pending and self.cache.get(self._pending[0]) is None:
+            self._delay.start(delay)
+        else:
+            self._start()
 
     def _start(self):
-        if not self._active and self._pending:
+        if not self._active and not self._delay.isActive() and self._pending:
             self._active = True
             photo = self._pending.popleft()
             # Revalidate the original on the worker even for a warm preview.
@@ -150,6 +159,7 @@ class ImageQueue(QObject):
         self._start()
 
     def close(self):
+        self._delay.stop()
         self._closed = True
         self._cancelled.set()
         self._pending.clear()

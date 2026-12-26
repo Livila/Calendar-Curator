@@ -70,3 +70,41 @@ class GalleryImageTests(unittest.TestCase):
         self.queue.replace([photo])
         self.wait(lambda: len(self.results) == 2)
         self.assertIn("Rescan", self.results[-1][2])
+
+    def test_slow_decode_never_blocks_navigation_or_delivers_old_results(self):
+        slow, skipped, latest = self.photo(), self.photo("skip.jpg"), self.photo("last.jpg")
+        entered, release = Event(), Event()
+        started = []
+        decode = images.decode
+
+        def delayed(photo, cancelled, cached):
+            started.append(photo)
+            if photo == slow:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("Blocked GUI thread")
+                raise OSError("obsolete error")
+            return decode(photo, cancelled, cached)
+
+        with patch.object(images, "decode", delayed):
+            self.queue.replace([slow])
+            try:
+                self.wait(entered.is_set)
+                self.queue.replace([skipped])
+                self.queue.replace([latest], delay=25)
+                self.assertFalse(self.results)
+            finally:
+                release.set()
+            self.wait(lambda: self.results)
+        self.assertEqual(started, [slow, latest])
+        self.assertEqual([r[0] for r in self.results], [latest])
+        self.assertFalse(self.results[0][2])
+
+    def test_rapid_selection_decodes_only_last_photo(self):
+        photos = [self.photo(f"p{i}.jpg") for i in range(10)]
+        with patch.object(images, "decode", wraps=images.decode) as decode:
+            for photo in photos:
+                self.queue.replace([photo], delay=35)
+            self.wait(lambda: self.results)
+            self.assertEqual(decode.call_count, 1)
+        self.assertEqual(self.results[0][0], photos[-1])

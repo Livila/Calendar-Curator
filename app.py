@@ -946,6 +946,12 @@ class Window(QWidget):
                 rows = db.execute("SELECT path,stamp,score,choice" + query +
                                   " ORDER BY score DESC, path LIMIT 100 OFFSET ?",
                                   period_args+(self.page*100,)).fetchall()
+            # Fetch the details once per page, never during arrow-key navigation.
+            paths = [row[0] for row in rows]
+            marks = ",".join("?" for _ in paths)
+            details = {row[0]: row[1:] for row in db.execute(
+                f"SELECT path,description,reason,date_source FROM photos WHERE path IN ({marks})",
+                paths)} if paths else {}
         self.page_label.setText(f"Page {self.page+1} · {self.total} photos" +
                                 (" · Analyze to populate shortlist" if mode == 0 and not self.total else ""))
         for path,signature,score,choice in rows:
@@ -953,6 +959,7 @@ class Window(QWidget):
             item = QListWidgetItem(f"{mark}{score if score is not None else '–'}/10  {Path(path).name}")
             item.setData(Qt.UserRole,path)
             item.setData(Qt.UserRole + 1, signature)
+            item.setData(Qt.UserRole + 2, details.get(path))
             photo = Photo(path, signature, self.project_dir, thumbnail=True)
             cached = self.thumbnails.cache.get(photo)
             if cached is None:
@@ -1005,16 +1012,14 @@ class Window(QWidget):
             self.photo_title.setText("Photo preview")
             return
         self.photo_title.setText(Path(item.data(Qt.UserRole)).name)
-        with self.db() as db:
-            details = db.execute("SELECT description,reason,date_source FROM photos WHERE path=?",
-                                 (item.data(Qt.UserRole),)).fetchone()
+        details = item.data(Qt.UserRole + 2)
         if details:
             warning = "Capture date missing — using file modified date" if details[2] == "Modified" else ""
             self.details.setText(" · ".join(v for v in (*details[:2], warning) if v))
         else:
             self.details.clear()
         self.photo.clear_image()
-        self.previews.replace([self.preview_key(item)])
+        self.previews.replace([self.preview_key(item)], delay=35)
         for button in self.choice_buttons:
             button.setEnabled(True)
 
