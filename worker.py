@@ -2,6 +2,9 @@ from platform_paths import data_base
 import prompts
 import project_store
 import hashlib
+from heapq import nsmallest
+from itertools import islice
+from typing import NamedTuple
 import base64
 from contextlib import closing
 import http.client
@@ -81,10 +84,13 @@ def connect(folder=None):
 
 
 def thumbnail_path(path, signature):
+    (DATA / "thumbnails").mkdir(parents=True, exist_ok=True)
+    return _thumbnail_file(path, signature)
+
+
+def _thumbnail_file(path, signature):
     key = hashlib.sha256((str(path)+signature).encode("utf-8")).hexdigest()
-    folder = DATA / "thumbnails"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / (key+".jpg")
+    return DATA / "thumbnails" / (key+".jpg")
 
 def stamp(path):
     s = path.stat()
@@ -211,6 +217,111 @@ def quick_review(folder, year, model=DEFAULT_MODEL):
     db.close()
     emit(phase="quick_finished")
 
+class CachedPhoto(NamedTuple):
+    stamp: str
+    month: str
+    capture_date: str | None
+    fingerprint: str | None
+    choice: int
+    score: int | None
+    model: str | None
+    quick_score: float | None
+    missing: int
+
+
+class Candidate(NamedTuple):
+    path: Path
+    signature: str
+    cached: CachedPhoto | None
+    choice: int
+
+    def needs_analysis(self, model):
+        return not (self.cached and self.cached.score is not None
+                    and matches_model(self.cached.model, model))
+
+    def rank(self):
+        score = self.cached.quick_score if self.cached else None
+        return (self.choice == 1, -(score or 0), str(self.path))
+
+
+def photo_files(root):
+    # Prune the project directory before walking its thumbnail cache. Do not follow
+    # symlinks or redirected directories (including Windows directory junctions).
+    project = DATA.resolve()
+    def report(error):
+        emit(error=f"Cannot scan folder: {error}")
+
+    for directory, subdirs, names in os.walk(root, onerror=report):
+        folder = Path(directory)
+        if folder.is_relative_to(project):
+            subdirs.clear()
+            continue
+        for name in subdirs.copy():
+            child = folder / name
+            try:
+                if child == project or child.is_symlink() or child.resolve() != child:
+                    subdirs.remove(name)
+            except (OSError, RuntimeError) as exc:
+                subdirs.remove(name)
+                report(exc)
+        for name in names:
+            path = folder / name
+            if path.suffix.lower() not in project_store.PHOTO_EXTENSIONS:
+                continue
+            try:
+                if not path.is_symlink() and path.is_file():
+                    yield path
+            except OSError as exc:
+                report(exc)
+
+
+def inventory(db, root, year, mode):
+    files = photo_files(root)
+    while batch := list(islice(files, 400)):
+        keys = [str(path) for path in batch]
+        placeholders = ",".join("?" for _ in keys)
+        rows = db.execute(
+            "SELECT path,stamp,month,capture_date,fingerprint,choice,score,model,quick_score,missing "
+            f"FROM photos WHERE path IN ({placeholders})", keys)
+        records = {key: CachedPhoto(*values) for key, *values in rows}
+        for path, key in zip(batch, keys):
+            old = records.get(key)
+            choice = old.choice if old else 0
+            if mode == "analyze" and choice == -1:
+                continue
+            try:
+                signature = stamp(path)
+                cached = old if old and old.stamp == signature else None
+                if cached:
+                    if not cached.month.startswith(f"{year}-"):
+                        continue
+                else:
+                    with Image.open(path) as image:
+                        if image_date(image, path)[0].year != year:
+                            continue
+                yield Candidate(path, signature, cached, choice)
+            except (OSError, ValueError, TypeError, Image.DecompressionBombError) as exc:
+                emit(error=f"Cannot scan {path.name}: {exc}")
+
+
+def analysis_queue(candidates, limit):
+    if not limit:
+        return sorted(candidates, key=Candidate.rank)
+    # Keep only the best N non-favorites per month. Favorites don't use a slot.
+    months = {}
+    favorites = []
+    for item in candidates:
+        if not item.cached or item.cached.quick_score is None:
+            raise ValueError("Run Quick review first for all photos before limiting deep analysis.")
+        if item.choice == 1:
+            favorites.append(item)
+        else:
+            months.setdefault(item.cached.month, []).append(item)
+    for group in months.values():
+        favorites.extend(nsmallest(limit, group, key=Candidate.rank))
+    return sorted(favorites, key=Candidate.rank)
+
+
 def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
     if mode == "quick":
         return quick_review(folder, year, model)
@@ -222,95 +333,59 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
         except Exception as e:
             print(json.dumps({"error":"Local model check failed: "+str(e)}), flush=True)
             return
-    db = connect()
     root = project_store.local_path(folder)
-    extensions = project_store.PHOTO_EXTENSIONS
-    paths = []
-    pending = 0
-    available = set()
+    with closing(connect()) as db:
+        _process(db, root, int(year), mode, model, quick_limit, cache_model)
+
+
+def _process(db, root, year, mode, model, quick_limit, cache_model):
     emit(phase="counting")
-    for path in root.rglob("*"):
-        if path.suffix.lower() not in extensions or path.is_symlink() or not path.is_file():
-            continue
-        if not path.resolve().is_relative_to(root) or path.resolve().is_relative_to(DATA.resolve()):
-            continue
+    candidates = inventory(db, root, year, mode)
+    pending = None
+    if mode == "analyze":
         try:
-            cached = db.execute("SELECT stamp,month,score,model FROM photos WHERE path=?", (str(path),)).fetchone()
-            if cached and cached[0] == stamp(path):
-                photo_year = int(cached[1][:4])
-            else:
-                with Image.open(path) as image:
-                    captured = image_date(image, path)[0]
-                    photo_year = captured.year
-            if photo_year == int(year):
-                paths.append(path)
-                if mode == "analyze" and not (
-                    cached and cached[0] == stamp(path) and
-                    cached[2] is not None and matches_model(cached[3], model)
-                ):
-                    pending += 1
-        except (OSError, ValueError, TypeError, Image.DecompressionBombError) as exc:
-            emit(error=f"Cannot scan {path.name}: {exc}")
-            continue
-    if mode == "analyze":
-        choices = {p: c for p,c in db.execute("SELECT path,choice FROM photos")}
-        paths = [p for p in paths if choices.get(str(p), 0) != -1]
-    if mode == "analyze" and quick_limit > 0:
-        ranked = {}
-        for path in paths:
-            row = db.execute("SELECT month,stamp,quick_score FROM photos WHERE path=?", (str(path),)).fetchone()
-            if not row or row[1] != stamp(path) or row[2] is None:
-                emit(error="Run Quick review first for all photos before limiting deep analysis.")
-                db.close()
-                return
-            ranked.setdefault(row[0], []).append((row[2], str(path), path))
-        favorites = [p for p in paths if choices.get(str(p)) == 1]
-        paths = []
-        for month in sorted(ranked):
-            entries = sorted(ranked[month], key=lambda x: (-x[0], x[1]))
-            paths.extend(e[2] for e in [e for e in entries if choices.get(e[1], 0) != 1][:quick_limit])
-        paths.extend(favorites)
-    if mode == "analyze":
-        quick_scores = dict(db.execute("SELECT path,quick_score FROM photos"))
-        paths.sort(key=lambda p: (choices.get(str(p), 0) == 1,
-                                  -(quick_scores.get(str(p)) or 0), str(p)))
-    if mode == "analyze":
-        pending = sum(1 for path in paths if not (
-            (row := db.execute("SELECT stamp,score,model FROM photos WHERE path=?", (str(path),)).fetchone())
-            and row[0] == stamp(path) and row[1] is not None and matches_model(row[2], model)))
+            paths = analysis_queue(candidates, quick_limit)
+        except ValueError as exc:
+            emit(error=str(exc))
+            return
+        pending = sum(item.needs_analysis(model) for item in paths)
+    else:
+        paths = list(candidates)
+    (DATA / "thumbnails").mkdir(exist_ok=True)
+    available = set()
     total = len(paths)
     emit(phase="count", processed=0, total=total, remaining=total, percent=0,
-         pending=pending if mode == "analyze" else None)
+         pending=pending)
     processed = failed = 0
-    for index, path in enumerate(paths, 1):
+    for item in paths:
+        path, sig, old, choice = item
         failure = False
         try:
-            key, sig = str(path), stamp(path)
-            old = db.execute("SELECT stamp,score,model,fingerprint,missing FROM photos WHERE path=?", (key,)).fetchone()
-            if old and old[4] and mode == "analyze":
+            key = str(path)
+            thumb = _thumbnail_file(path, sig)
+            complete = old and old.fingerprint and old.capture_date
+            needs_analysis = mode == "analyze" and item.needs_analysis(model)
+            if old and old.missing and mode == "analyze":
                 with db:
                     db.execute("UPDATE photos SET missing=0 WHERE path=?", (key,))
-            # Avoid decoding large HEIC files again when the cached result is current.
-            if old and old[0] == sig and old[3] and thumbnail_path(path, sig).exists() and db.execute(
-                "SELECT capture_date FROM photos WHERE path=?", (key,)).fetchone()[0]:
-                if mode == "scan" or (old[1] is not None and matches_model(old[2], model)):
-                    available.add(key)
-                    continue
+            if complete and not needs_analysis and thumb.is_file():
+                available.add(key)
+                continue
+            if path.is_symlink() or path.resolve() != path or stamp(path) != sig:
+                raise ValueError("Photo changed during processing. Rescan to update.")
             with Image.open(path) as im:
                 date, origin = image_date(im, path)
                 if date.year != int(year):
                     continue
                 month = date.strftime("%Y-%m")
-                thumb = thumbnail_path(path, sig)
                 if not thumb.exists():
                     small = ImageOps.exif_transpose(im)
                     small.thumbnail((240,180))
                     small.convert("RGB").save(thumb, "JPEG", quality=82)
-                unchanged = old and old[0] == sig
-                if unchanged:
+                if old and not complete:
                     db.execute("UPDATE photos SET capture_date=?, fingerprint=? WHERE path=?",
-                               (date.date().isoformat(), old[3] or fingerprint(im), key))
-                else:
+                               (date.date().isoformat(), old.fingerprint or fingerprint(im), key))
+                elif not old:
                     # Manual choices belong to the path. Only derived data goes stale.
                     db.execute("""
                         INSERT INTO photos(path,stamp,month,date_source,capture_date,fingerprint)
@@ -322,7 +397,7 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
                     """, (key, sig, month, origin, date.date().isoformat(), fingerprint(im)))
                 db.commit()
                 available.add(key)
-                if unchanged and (mode == "scan" or (old[1] is not None and matches_model(old[2], model))):
+                if not needs_analysis:
                     continue
                 if mode == "analyze":
                     emit(phase="analyzing", file=path.name)
@@ -337,12 +412,10 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
         except TimeoutError:
             failure = True
             emit(error=f"Local Ollama request timed out after {INFERENCE_TIMEOUT}s. Analysis stopped; completed results are saved. Check Ollama and resume.")
-            db.close()
             return
         except ConnectionError as e:
             failure = True
             emit(error="Local Ollama connection failed. Analysis stopped; check Ollama and resume. " + str(e))
-            db.close()
             return
         except (OSError, RuntimeError) as e:
             failure = True
@@ -368,11 +441,11 @@ def run(folder, year, mode, model=DEFAULT_MODEL, quick_limit=0):
             unavailable += absent
             if absent != missing:
                 changes.append((absent, key))
-        with db:
-            db.executemany("UPDATE photos SET missing=? WHERE path=?", changes)
+        if changes:
+            with db:
+                db.executemany("UPDATE photos SET missing=? WHERE path=?", changes)
         if unavailable:
             emit(unavailable=unavailable)
-    db.close()
 
 def list_models():
     try:
