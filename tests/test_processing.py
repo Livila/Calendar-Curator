@@ -159,3 +159,29 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(self.events[1]["pending"], 1)  # Only the unknown date remains.
         self.assertFalse(any(e.get("phase") == "quick_analyzed" for e in self.events))
         self.assertNotIn("COMMIT", self.statements)
+
+    def test_inventory_chunks_do_not_lose_candidates_or_read_unrelated_rows(self):
+        directory = self.photos / "subfolder"
+        directory.mkdir()
+        one = self.photo("one.jpg")
+        self.process("scan")
+        signature = worker.stamp(one)
+        entries = [(directory / f"{i}.jpg", signature) for i in range(804)]
+        entries.insert(400, (one, signature))
+        with closing(worker.connect()) as db, patch.object(worker, "photo_files", return_value=iter(entries)):
+            db.set_trace_callback(self.statements.append)
+            self.statements.clear()
+            items = list(worker.inventory(db, self.photos, 2024, "scan"))
+        self.assertEqual(len(items), 805)
+        self.assertEqual([item.path for item in items if item.cached], [one])
+        self.assertEqual(len(self.statements), 3)
+
+    def test_nested_inventory_prunes_own_project_and_keeps_real_subfolders(self):
+        path = self.photo("one.jpg")
+        nested = self.photos / "subfolder"
+        nested.mkdir()
+        child = nested / "two.JPG"
+        child.write_bytes(path.read_bytes())
+        self.process("scan")
+        self.assertEqual(dict(worker.photo_files(self.photos)),
+                         {path: worker.stamp(path), child: worker.stamp(child)})
