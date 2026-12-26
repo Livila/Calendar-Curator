@@ -50,7 +50,7 @@ def verify_release(release):
         raise ValueError(f"Release is missing uploaded assets: {sorted(missing)}")
 
 
-def publish():
+def publish(*, preflight=False):
     files = check_files(FILES, __version__)
     head = git("rev-parse", "HEAD")
     if head != os.environ["GITHUB_SHA"]:
@@ -75,6 +75,10 @@ def publish():
         return
     if tagged and tagged != head:
         raise ValueError("Tag points to another commit. Retry the original workflow.")
+    if preflight:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print("attest=true", file=output)
+        return
     if not tagged:
         # Never force an existing tag. A retry may reuse this exact commit.
         git("push", "origin", f"{head}:refs/tags/{TAG}")
@@ -84,4 +88,7 @@ def publish():
 
 
 if __name__ == "__main__":
-    publish()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--preflight", action="store_true", help="Validate the candidate without publishing.")
+    publish(preflight=parser.parse_args().preflight)

@@ -91,3 +91,28 @@ class PublicationTests(unittest.TestCase):
         self.api.side_effect = [None, self.published | {"assets": []}]
         with self.assertRaisesRegex(ValueError, "missing uploaded assets"):
             release.publish()
+
+    def test_preflight_attests_only_unpublished_candidates(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        output = Path(temp.name) / "outputs"
+        self.env["GITHUB_OUTPUT"] = str(output)
+        release.publish(preflight=True)
+        self.assertEqual(output.read_text(), "attest=true\n")
+        output.write_text("")
+        self.tag.return_value = "tested"
+        self.api.return_value = self.published
+        release.publish(preflight=True)
+        self.assertEqual(output.read_text(), "")
+        self.assert_no_changes()
+
+    def test_unexpected_or_empty_artifact_blocks_attestation(self):
+        extra = self.folder / "unexpected.txt"
+        extra.write_bytes(b"fixture")
+        with self.assertRaises(ValueError):
+            release.publish(preflight=True)
+        extra.unlink()
+        (self.folder / "SHA256SUMS.txt").write_bytes(b"")
+        with self.assertRaises(ValueError):
+            release.publish(preflight=True)
+        self.assert_no_changes()

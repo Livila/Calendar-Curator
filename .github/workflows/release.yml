@@ -65,6 +65,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,7 +80,18 @@ jobs:
           merge-multiple: true
           path: release-files
       - run: python scripts/checksums.py
+      - name: Validate release files and skip already published versions
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m scripts.publish_release --preflight
+      - name: Attest the eight distributions and their SHA-256 manifest
+        if: steps.candidate.outputs.attest == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'release-files/*'
       - name: Tag tested commit, publish and verify assets
+        if: steps.candidate.outputs.attest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -m scripts.publish_release
